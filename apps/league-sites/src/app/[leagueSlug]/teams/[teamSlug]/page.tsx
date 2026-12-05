@@ -1,3 +1,4 @@
+import { getPublicPositions } from '@/lib/standings/public-positions';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import Image from 'next/image';
@@ -87,7 +88,7 @@ export default async function TeamPage({ params, searchParams }: TeamPageProps) 
   const [
     roster,
     rosterStatsByPlayer,
-    standings,
+    { overall: standings },
     rivals,
     seasons,
     seasonGames,
@@ -96,7 +97,7 @@ export default async function TeamPage({ params, searchParams }: TeamPageProps) 
   ] = await Promise.all([
     getTeamRoster(team.id, currentSeason?.id),
     getTeamRosterStats(team.id, currentSeason?.id),
-    getStandings(league.id, currentSeason?.id),
+    getPublicPositions(league, currentSeason),
     getTeamRivals(team.id, 4, currentSeason?.id),
     getSeasons(league.id),
     currentSeason?.id ? getSeasonGames(league.id, currentSeason.id) : Promise.resolve([]),

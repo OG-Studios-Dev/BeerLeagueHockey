@@ -46,7 +46,7 @@ export function StandingsWidget({
     if (prevIndex === -1) return 0;
 
     // Previous rank (1-indexed)
-    const prevRank = prevIndex + 1;
+    const prevRank = previousStandings[prevIndex].displayRank ?? prevIndex + 1;
     // Positive = moved up (lower rank number is better)
     return prevRank - currentRank;
   };
@@ -75,7 +75,7 @@ export function StandingsWidget({
         </thead>
         <tbody>
           {standings.map((team, index) => {
-            const rank = index + 1;
+            const rank = team.displayRank ?? index + 1;
             const rankChange = getRankChange(team.team_id, rank);
             const isTopThree = rank <= 3;
 

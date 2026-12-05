@@ -2,16 +2,15 @@ import { Metadata } from 'next';
 import { Trophy } from 'lucide-react';
 import { notFound } from 'next/navigation';
 import { SubscriptionWall } from '@/components/shared';
-import { getLeagueBySlug, getStandings, getDivisions, getCurrentSeason, getSeasonGames } from '@/lib/data';
+import { getLeagueBySlug, getDivisions, getCurrentSeason, getSeasonGames } from '@/lib/data';
 import { StandingsWithSearch } from '@/components/StandingsWithSearch';
 import { DivisionUrlSync } from '@/components/DivisionUrlSync';
-import type { TeamStanding, Division } from '@/lib/types';
-import { filterPublicStandings } from '@/lib/publicSiteVisibility';
+import { getPublicPositions } from '@/lib/standings/public-positions';
+import { getRemainingOddsGames } from '@/lib/standings/head-to-head-games';
 import { SeasonCompletionArc } from '@/components/shared/SeasonCompletionArc';
 import { StandingsPlayoffsSection } from '@/components/playoffs/StandingsPlayoffsSection';
-import { buildPlayoffPreview, type PlayoffPreview } from '@/lib/playoffs/preview';
+import { buildPlayoffPreview, UNRESOLVED_SEEDING, type PlayoffPreview } from '@/lib/playoffs/preview';
 import { calculatePlayoffOdds, type TeamPlayoffOdds } from '@/lib/playoffs/odds';
-import { createServiceRoleClient } from '@/lib/supabase/server';
 
 interface StandingsPageProps {
   params: Promise<{ leagueSlug: string }>;
@@ -31,26 +30,14 @@ export default async function StandingsPage({ params }: StandingsPageProps) {
   const currentSeason = await getCurrentSeason(league.id);
   const selectedSeasonId = currentSeason?.id || null;
 
-  const supabase = createServiceRoleClient();
-
-  const [rawStandings, divisions, seasonGames, standingsConfigResult] = await Promise.all([
-    getStandings(league.id, selectedSeasonId || undefined),
-    getDivisions(league.id),
+  const [positions, divisions, seasonGames] = await Promise.all([
+    getPublicPositions(league, currentSeason, true), getDivisions(league.id),
     selectedSeasonId ? getSeasonGames(league.id, selectedSeasonId) : Promise.resolve([]),
-    selectedSeasonId
-      ? supabase
-          .from('standings_config')
-          .select('playoff_teams_total, use_division_playoffs, playoff_teams_per_division')
-          .eq('season_id', selectedSeasonId)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
   ]);
-  const standings = filterPublicStandings(rawStandings);
-
-  // Group standings by division
-  const standingsByDivision = groupByDivision(standings, divisions);
-
-  const standingsConfig = standingsConfigResult?.data;
+  const { overall: standings, official, config: standingsConfig } = positions;
+  const standingsByDivision = Object.fromEntries(divisions.map(d => [d.id, positions.byDivision[d.id] ?? []]));
+  if (divisions.length <= 1) standingsByDivision.all = standings;
+  const divisionMode = official ? standingsConfig?.use_division_playoffs ?? !!currentSeason?.use_division_playoffs : undefined;
 
   const hasConfiguredPlayoffs =
     (standingsConfig?.use_division_playoffs && (standingsConfig?.playoff_teams_per_division ?? 0) >= 2) ||
@@ -62,24 +49,33 @@ export default async function StandingsPage({ params }: StandingsPageProps) {
     useDivisionPlayoffs: standingsConfig?.use_division_playoffs,
   };
 
+  let unresolvedPreview = false;
+  function previewFor(divisionId?: string): PlayoffPreview[] {
+    const rows = divisionId && official ? standingsByDivision[divisionId] : standings;
+    const result = buildPlayoffPreview(rows, previewConfig, divisionId, divisionMode);
+    if (!result.success) {
+      if (result.error === UNRESOLVED_SEEDING) unresolvedPreview = true;
+      return [];
+    }
+    return [result.data];
+  }
   const playoffPreviews: PlayoffPreview[] = hasConfiguredPlayoffs && standings.length > 1
-    ? currentSeason?.use_division_playoffs
-      ? divisions
-          .filter((division) => standings.some((team) => team.division_id === division.id))
-          .flatMap((division) => {
-            const result = buildPlayoffPreview(standings, previewConfig, division.id);
-            return result.success ? [result.data] : [];
-          })
-      : (() => {
-          const result = buildPlayoffPreview(standings, previewConfig);
-          return result.success ? [result.data] : [];
-        })()
+    ? (divisionMode ?? currentSeason?.use_division_playoffs)
+      ? divisions.filter(d => standingsByDivision[d.id].length > 0).flatMap(d => previewFor(d.id))
+      : previewFor()
     : [];
 
-  // Compute real playoff odds via Monte Carlo simulation
-  const playoffOdds: TeamPlayoffOdds[] = hasConfiguredPlayoffs && standings.length > 1
-    ? calculatePlayoffOdds(standings, seasonGames, previewConfig)
-    : [];
+  let playoffOdds: TeamPlayoffOdds[] | null = [];
+  if (hasConfiguredPlayoffs && standings.length > 1) {
+    if (positions.meetings && selectedSeasonId) {
+      // Do not interpret a failed/capped general schedule read as a completed season.
+      try {
+        const remainingGames = await getRemainingOddsGames(league.id, selectedSeasonId);
+        playoffOdds = calculatePlayoffOdds(standings, [], {...previewConfig,useDivisionPlayoffs:divisionMode},
+          {meetings:positions.meetings, remainingGames});
+      } catch { playoffOdds = null; }
+    } else playoffOdds = calculatePlayoffOdds(standings, seasonGames, previewConfig);
+  }
 
   return (
     <SubscriptionWall>
@@ -120,7 +116,15 @@ export default async function StandingsPage({ params }: StandingsPageProps) {
         </div>
       )}
 
-      {playoffPreviews.length > 0 && (
+      {official && (
+        <p className="mt-3 text-sm text-[var(--color-text-secondary)]">
+          Equal season points: head-to-head record, then season goal differential and goals for.
+          For multi-team ties, this view uses points percentage in games among the tied teams;
+          it does not set official playoff seeds.
+        </p>
+      )}
+      {unresolvedPreview && <p>{UNRESOLVED_SEEDING}</p>}
+      {(playoffPreviews.length > 0 || unresolvedPreview) && (
         <StandingsPlayoffsSection standings={standings} previews={playoffPreviews} odds={playoffOdds} />
       )}
 
@@ -133,23 +137,4 @@ export default async function StandingsPage({ params }: StandingsPageProps) {
     </div>
     </SubscriptionWall>
   );
-}
-
-function groupByDivision(standings: TeamStanding[], divisions: Division[]): Record<string, TeamStanding[]> {
-  const result: Record<string, TeamStanding[]> = {};
-
-  // For single/no division leagues, show all standings under "all"
-  // For multi-division leagues, only show per-division (no combined "all")
-  if (divisions.length <= 1) {
-    result['all'] = standings;
-  }
-
-  // Group by actual divisions
-  divisions.forEach((division) => {
-    result[division.id] = standings.filter(
-      (team) => team.division_id === division.id
-    );
-  });
-
-  return result;
 }

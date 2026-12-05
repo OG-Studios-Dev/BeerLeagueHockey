@@ -204,7 +204,7 @@ export function summarizeTeamChampionships(
 
 export function getTeamStandingRank(standings: TeamStanding[], teamId: string): number | null {
   const index = standings.findIndex((standing) => standing.team_id === teamId);
-  return index >= 0 ? index + 1 : null;
+  return index >= 0 ? standings[index].displayRank ?? index + 1 : null;
 }
 
 export function buildTeamLeaders(
@@ -369,7 +369,9 @@ function rankStandingValue(
     return right.points - left.points;
   });
 
-  return getTeamStandingRank(sorted, teamId);
+  // This is a metric leaderboard, not a standings position.
+  const index = sorted.findIndex(row => row.team_id === teamId);
+  return index >= 0 ? index + 1 : null;
 }
 
 function ordinal(value: number): string {

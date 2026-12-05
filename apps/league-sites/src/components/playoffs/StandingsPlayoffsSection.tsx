@@ -9,7 +9,7 @@ import type { TeamPlayoffOdds } from '@/lib/playoffs/odds';
 interface StandingsPlayoffsSectionProps {
   previews: PlayoffPreview[];
   standings: TeamStanding[];
-  odds: TeamPlayoffOdds[];
+  odds: TeamPlayoffOdds[] | null;
 }
 
 type PanelKey = 'preview' | 'odds';
@@ -277,6 +277,12 @@ function formatOdds(value: number): string {
   return `${percentage.toFixed(1)}%`;
 }
 
+function estimate(lower: number, upper?: number) {
+  if (upper === undefined) return formatOdds(lower);
+  const pct = (value: number) => value === 0 ? '0%' : value < 1 && value >= 0.995 ? '>99%' : formatOdds(value);
+  return upper > lower ? `${pct(lower)}–${pct(upper)}` : pct(lower);
+}
+
 function OddsBar({ value, color }: { value: number; color: string }) {
   const percentage = value * 100;
 
@@ -290,10 +296,10 @@ function OddsBar({ value, color }: { value: number; color: string }) {
   );
 }
 
-function PlayoffOddsTable({ standings, odds }: { standings: TeamStanding[]; odds: TeamPlayoffOdds[] }) {
+function PlayoffOddsTable({ standings, odds }: { standings: TeamStanding[]; odds: TeamPlayoffOdds[] | null }) {
   const oddsMap = useMemo(() => {
     const m = new Map<string, TeamPlayoffOdds>();
-    for (const o of odds) m.set(o.teamId, o);
+    for (const o of odds ?? []) m.set(o.teamId, o);
     return m;
   }, [odds]);
 
@@ -309,6 +315,8 @@ function PlayoffOddsTable({ standings, odds }: { standings: TeamStanding[]; odds
 
   return (
     <div className="overflow-x-auto">
+      {odds === null && <p className="mb-3 text-sm">Odds unavailable: the remaining schedule could not be verified.</p>}
+      {odds?.some(o => o.firstUpper !== undefined) && <p className="mb-3 text-sm">Model estimates. A range includes outcomes where teams remain tied across the cutoff.</p>}
       <table className="min-w-full text-sm">
         <thead>
           <tr className="border-b border-white/10 text-center text-[11px] font-black uppercase tracking-[0.18em] text-[var(--color-text-secondary)]">
@@ -328,7 +336,7 @@ function PlayoffOddsTable({ standings, odds }: { standings: TeamStanding[]; odds
               <tr key={team.team_id} className="border-b border-white/5 last:border-b-0">
                 <td className="px-4 py-3">
                   <div className="flex items-center justify-center gap-3">
-                    <OddsTeamLogo name={team.team_name} logoUrl={team.team_logo} rank={index + 1} />
+                    <OddsTeamLogo name={team.team_name} logoUrl={team.team_logo} rank={team.displayRank ?? index + 1} />
                     <span className="hidden min-w-0 truncate font-semibold text-[var(--color-text-primary)] sm:inline">{team.team_name}</span>
                   </div>
                 </td>
@@ -336,12 +344,16 @@ function PlayoffOddsTable({ standings, odds }: { standings: TeamStanding[]; odds
                   {team.wins}-{team.losses}-{team.ties}
                 </td>
                 <td className="px-4 py-3 text-center">
-                  <span className="font-semibold text-[var(--color-text-primary)]">{formatOdds(firstPct)}</span>
+                  {odds === null ? '—' : <>
+                    <span className="font-semibold text-[var(--color-text-primary)]">{estimate(firstPct, teamOdds?.firstUpper)}</span>
                   <OddsBar value={firstPct} color="var(--league-primary, #8f7a4b)" />
+                  </>}
                 </td>
                 <td className="px-4 py-3 text-center">
-                  <span className="font-semibold text-[var(--color-text-primary)]">{formatOdds(playoffPct)}</span>
+                  {odds === null ? '—' : <>
+                    <span className="font-semibold text-[var(--color-text-primary)]">{estimate(playoffPct, teamOdds?.playoffUpper)}</span>
                   <OddsBar value={playoffPct} color={playoffPct >= 0.5 ? '#4ade80' : playoffPct >= 0.2 ? '#facc15' : '#f87171'} />
+                  </>}
                 </td>
               </tr>
             );
@@ -364,6 +376,15 @@ export function StandingsPlayoffsSection({ previews, standings, odds }: Standing
     }),
     [odds, previews, standings],
   );
+
+  if (!previews.length) {
+    return (
+      <section className="mt-10">
+        <h2 className="mb-5 text-2xl font-black">Playoff Odds</h2>
+        {panels.odds}
+      </section>
+    );
+  }
 
   return (
     <section className="mt-10">

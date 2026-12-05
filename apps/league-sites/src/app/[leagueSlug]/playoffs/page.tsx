@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { Trophy, Crown } from 'lucide-react';
 import type { Metadata } from 'next';
 import { getLeagueBySlug, getSeasons, getCurrentSeason, getStandings } from '@/lib/data';
+import { hasHeadToHeadRules, isHockeyLife } from '@/lib/standings/hockey-life-ranking';
+import { readPublicStandingsConfig } from '@/lib/standings/public-positions';
 import { createClient } from '@/lib/supabase/server';
 import { SeasonSelector } from '@/components/SeasonSelector';
 import { PlayoffPreviewPanel } from '@/components/playoffs/PlayoffPreviewPanel';
@@ -164,10 +166,15 @@ async function getPlayoffBracket(leagueId: string, seasonId: string): Promise<Pl
 }
 
 async function getPlayoffPreviewContextData(
-  leagueId: string,
-  seasonId: string,
+  league: { id: string; slug: string },
+  season: { id: string; status?: string | null; use_division_playoffs?: boolean | null },
+  isCurrent: boolean,
 ): Promise<PlayoffPreviewContext> {
-  return buildPlayoffPreviewContext(await getStandings(leagueId, seasonId));
+  const [rows, config] = await Promise.all([getStandings(league.id, season.id),
+    isCurrent && isHockeyLife(league) ? readPublicStandingsConfig(league, season) : null]);
+  const divisionMode = config && 'tiebreakers' in config && hasHeadToHeadRules(config.tiebreakers)
+    ? config.use_division_playoffs ?? !!season.use_division_playoffs : undefined;
+  return buildPlayoffPreviewContext(rows, divisionMode);
 }
 
 function getRoundLabel(round: number, totalRounds: number): string {
@@ -368,7 +375,7 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
   const [series, previewContext] = activeSeason
     ? await Promise.all([
         getPlayoffBracket(league.id, activeSeason.id),
-        getPlayoffPreviewContextData(league.id, activeSeason.id),
+        getPlayoffPreviewContextData(league, activeSeason, activeSeason.id === defaultSeason?.id).catch(() => null),
       ])
     : [[], null];
 
@@ -406,6 +413,7 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
           </div>
         )}
 
+        {activeSeason && !previewContext && <p>Projected seeding is unavailable.</p>}
         {activeSeason && previewContext && (
           <PlayoffPreviewPanel
             leagueId={league.id}

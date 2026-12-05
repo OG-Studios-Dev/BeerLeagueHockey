@@ -141,6 +141,8 @@ export interface Team {
 }
 
 export interface TeamStanding {
+  /** Competition rank within this display pool; equal for unresolved sporting ties. */
+  displayRank?: number;
   team_id: string;
   team_name: string;
   team_logo: string | null;
