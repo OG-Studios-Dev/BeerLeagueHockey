@@ -25,7 +25,7 @@ function toStandingsTeam(team: TeamStanding, index: number): StandingsTeam {
     goalsFor: team.goals_for,
     goalsAgainst: team.goals_against,
     goalDifferential: team.goal_differential,
-    rank: index + 1,
+    rank: team.displayRank ?? index + 1,
   };
 }
 

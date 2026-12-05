@@ -217,6 +217,7 @@ function TeamsDirectoryBumpChart({
     [data.teams],
   );
 
+  const layout = useMemo(() => chartLayout(chartTeams), [chartTeams]);
   const selectedTeam = selectedMetric
     ? chartTeams.find((team) => team.teamId === selectedMetric.teamId) || null
     : null;
@@ -236,16 +237,16 @@ function TeamsDirectoryBumpChart({
       </h2>
 
       <div className="overflow-x-auto pb-2">
-        <div className="relative" style={{ width: CHART_WIDTH, minWidth: CHART_WIDTH, height: chartHeight }}>
+        <div className="relative" style={{ width: layout.width, minWidth: layout.width, height: chartHeight }}>
           <svg
             aria-hidden="true"
             className="pointer-events-none absolute inset-0"
-            width={CHART_WIDTH}
+            width={layout.width}
             height={chartHeight}
-            viewBox={`0 0 ${CHART_WIDTH} ${chartHeight}`}
+            viewBox={`0 0 ${layout.width} ${chartHeight}`}
           >
             {chartTeams.map((team) => {
-              const path = buildBumpPath(team, totalTeams);
+              const path = buildBumpPath(team, totalTeams, layout);
               const isActive = !selectedMetric || selectedMetric.teamId === team.teamId;
               return (
                 <path
@@ -265,7 +266,7 @@ function TeamsDirectoryBumpChart({
 
           <div
             className="grid h-full"
-            style={{ gridTemplateColumns: `${CHART_RANK_COLUMN_WIDTH}px repeat(${TEAMS_DIRECTORY_BUMP_CHART_COLUMNS.length}, ${CHART_COLUMN_WIDTH}px)` }}
+            style={{ gridTemplateColumns: `${CHART_RANK_COLUMN_WIDTH}px ${layout.overallWidth}px repeat(${TEAMS_DIRECTORY_BUMP_CHART_COLUMNS.length - 1}, ${CHART_COLUMN_WIDTH}px)` }}
           >
             <div className="relative border-r border-[var(--color-border)]/70">
               <div style={{ height: CHART_HEADER_HEIGHT }} />
@@ -322,7 +323,7 @@ function TeamsDirectoryBumpChart({
                     ))}
                     className="absolute flex items-center justify-center rounded-xl transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-[var(--league-primary)]/55"
                     style={{
-                      left: metricCenterX(columnIndex),
+                      left: layout.centerX(team, columnIndex),
                       top: metricTop(metric.rank),
                       width: CHART_LOGO_SIZE,
                       height: CHART_LOGO_SIZE,
@@ -374,13 +375,32 @@ function metricTop(rank: number) {
   return CHART_HEADER_HEIGHT + metricContentTop(rank);
 }
 
-function metricCenterX(columnIndex: number) {
-  return CHART_RANK_COLUMN_WIDTH + (columnIndex * CHART_COLUMN_WIDTH) + (CHART_COLUMN_WIDTH / 2);
+// Shared places have one vertical coordinate. Give each tied team a
+// horizontal slot so its logo/button and the origin of its path stay distinct.
+function chartLayout(teams: TeamsDirectoryBumpChartTeam[]) {
+  const groups = new Map<number, TeamsDirectoryBumpChartTeam[]>();
+  for (const team of teams) {
+    const rank = team.metrics.overall.rank;
+    const group = groups.get(rank);
+    if (group) group.push(team); else groups.set(rank, [team]);
+  }
+  const pitch = CHART_LOGO_SIZE + 8;
+  const offsets = new Map<string, number>();
+  let overallWidth = CHART_COLUMN_WIDTH;
+  for (const group of groups.values()) {
+    overallWidth = Math.max(overallWidth, group.length * pitch);
+    group.forEach((team, i) => offsets.set(team.teamId, (i - (group.length - 1) / 2) * pitch));
+  }
+  return {
+    overallWidth, width: CHART_WIDTH + overallWidth - CHART_COLUMN_WIDTH,
+    centerX: (team: TeamsDirectoryBumpChartTeam, column: number) => CHART_RANK_COLUMN_WIDTH + (column === 0
+      ? overallWidth / 2 + (offsets.get(team.teamId) ?? 0) : overallWidth + (column - 0.5) * CHART_COLUMN_WIDTH),
+  };
 }
 
-function buildBumpPath(team: TeamsDirectoryBumpChartTeam, totalTeams: number) {
+function buildBumpPath(team: TeamsDirectoryBumpChartTeam, totalTeams: number, layout: ReturnType<typeof chartLayout>) {
   const points = TEAMS_DIRECTORY_BUMP_CHART_COLUMNS.map((column, columnIndex) => {
-    const x = metricCenterX(columnIndex);
+    const x = layout.centerX(team, columnIndex);
     const y = metricTop(Math.min(team.metrics[column.key].rank, totalTeams));
     return { x, y };
   });

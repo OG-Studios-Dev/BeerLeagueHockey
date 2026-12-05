@@ -6396,13 +6396,21 @@ export async function getTeamsDirectoryBumpChartData(
   leagueId: string,
   seasonId: string | null,
   teams: Team[],
+  positions: { overall: TeamStanding[]; byDivision: Record<string, TeamStanding[]>; official: boolean },
 ): Promise<TeamsDirectoryBumpChartData | null> {
   if (!seasonId || teams.length === 0) {
     return null;
   }
 
   const supabase = await createClient();
-  const standings = await getStandings(leagueId, seasonId);
+  const standings = positions.overall;
+  // An idle directory team is not an official standings row. Never invent
+  // a position for it, or describe a partial official pool as the full field.
+  if (positions.official) {
+    const rankedIds = new Set(standings.map(row => row.team_id));
+    teams = teams.filter(team => rankedIds.has(team.id));
+    if (teams.length !== rankedIds.size || !teams.length) return null;
+  }
   const publicTeamIds = new Set(teams.map((team) => team.id));
   const chartStandings = standings.filter((standing) => publicTeamIds.has(standing.team_id));
   const teamIds = teams.map((team) => team.id);
@@ -6564,6 +6572,8 @@ export async function getTeamsDirectoryBumpChartData(
     seasonId,
     teams,
     standings: chartStandings,
+    divisionPositions: positions.official ? new Map(Object.values(positions.byDivision).flat()
+      .flatMap(row => row.displayRank === undefined ? [] : [[row.team_id, row.displayRank] as const])) : undefined,
     commitment,
     scoringDepth,
   });

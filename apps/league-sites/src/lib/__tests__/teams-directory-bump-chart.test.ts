@@ -230,6 +230,15 @@ describe('teams directory bump chart helpers', () => {
     );
   });
 
+  it('uses official overall and division places, not a new sort or per-row ordinals', () => {
+    const official = standings.map((row, i) => ({...row, displayRank: [2,2,1][i]}));
+    const result = buildTeamsDirectoryBumpChartData({ seasonId: 'season-1', teams, standings: official,
+      divisionPositions: new Map([['team-a',1],['team-b',1],['team-c',1]]), commitment, scoringDepth });
+    expect(result!.teams.map(team => team.metrics.overall.rank)).toEqual([2,2,1]);
+    expect(rerankTeamsDirectoryBumpChartTeams(result!.teams.slice(0,2)).map(team => team.metrics.overall.rank)).toEqual([1,1]);
+    expect(result!.teams.map(team => team.metrics.offense.rank)).toEqual([1,2,3]);
+  });
+
   it('re-ranks a division-filtered subset for display', () => {
     const result = buildTeamsDirectoryBumpChartData({
       seasonId: 'season-1',

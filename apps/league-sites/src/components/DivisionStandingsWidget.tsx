@@ -5,7 +5,7 @@ import { useDivisionFilter } from './DivisionFilterProvider';
 import type { TeamStanding, Division } from '@/lib/types';
 
 interface DivisionStandingsWidgetProps {
-  standings: TeamStanding[];
+  standingsByDivision: Record<string, TeamStanding[]>;
   divisions: Division[];
   teamsPerDivision?: number;
 }
@@ -16,7 +16,7 @@ interface DivisionStandingsWidgetProps {
  * Defaults to the first division.
  */
 export function DivisionStandingsWidget({
-  standings,
+  standingsByDivision,
   divisions,
   teamsPerDivision = 5,
 }: DivisionStandingsWidgetProps) {
@@ -26,8 +26,7 @@ export function DivisionStandingsWidget({
     ? selectedDivisionId
     : fallbackDivisionId;
 
-  const divisionStandings = standings
-    .filter((t) => t.division_id === activeDivision)
+  const divisionStandings = (standingsByDivision[activeDivision] ?? [])
     .slice(0, teamsPerDivision);
 
   const handleDivisionSelect = (divisionId: string) => {

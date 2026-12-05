@@ -1,3 +1,4 @@
+import { getPublicPositions } from '@/lib/standings/public-positions';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { SubscriptionWall, SectionHeading } from '@/components/shared';
@@ -13,7 +14,6 @@ import {
   getLeagueStats,
   getHomepageWeeklyGames,
   getRecentGames,
-  getStandings,
   getDivisions,
   getAllArticles,
   getGalleryAlbums,
@@ -453,7 +453,7 @@ export default async function HomePage({ params, searchParams }: HomePageProps) 
     stats,
     weeklyGames,
     recentGames,
-    standings,
+    positions,
     divisions,
     allNewsArticles,
     allAlbums,
@@ -468,7 +468,7 @@ export default async function HomePage({ params, searchParams }: HomePageProps) 
       timezone: league.timezone,
     }),
     getRecentGames(league.id, 5, divisionFilter, currentSeason?.id),
-    getStandings(league.id, currentSeason?.id),
+    getPublicPositions(league, currentSeason),
     getDivisions(league.id),
     getAllArticles(league.id, 18),
     getGalleryAlbums(league.id),
@@ -605,9 +605,9 @@ export default async function HomePage({ params, searchParams }: HomePageProps) 
             />
             <div className={`${panelClass} mt-4 p-6 md:p-7 lg:sticky lg:top-24`}>
               {divisions.length > 1 ? (
-                <DivisionStandingsWidget standings={standings} divisions={divisions} />
+                <DivisionStandingsWidget standingsByDivision={positions.byDivision} divisions={divisions} />
               ) : (
-                <StandingsWidget standings={standings.slice(0, 5)} />
+                <StandingsWidget standings={positions.overall.slice(0, 5)} />
               )}
             </div>
           </section>

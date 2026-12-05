@@ -1,3 +1,4 @@
+import { rankHockeyLifeStandings, type ScoredMeeting } from '../standings/hockey-life-ranking';
 import type { ScheduleGame, TeamStanding } from '@/lib/types';
 
 export interface PlayoffOddsConfig {
@@ -10,6 +11,9 @@ export interface TeamPlayoffOdds {
   teamId: string;
   oddsOfFinishingFirst: number;
   oddsOfMakingPlayoffs: number;
+  // Upper estimates when a sporting tie spans a cut; absent for the legacy model.
+  firstUpper?: number;
+  playoffUpper?: number;
 }
 
 interface SimTeamState {
@@ -36,6 +40,11 @@ interface RemainingGame {
   awayTeamId: string;
 }
 
+interface OfficialEvidence {
+  meetings: ScoredMeeting[];
+  remainingGames: RemainingGame[];
+}
+
 interface OddsBound {
   min: number;
   max: number;
@@ -55,6 +64,7 @@ export function calculatePlayoffOdds(
   standings: TeamStanding[],
   seasonGames: ScheduleGame[],
   config: PlayoffOddsConfig,
+  official?: OfficialEvidence,
 ): TeamPlayoffOdds[] {
   if (standings.length === 0) {
     return [];
@@ -84,6 +94,8 @@ export function calculatePlayoffOdds(
     ...team,
     strength: computeTeamStrength(team, avgPointsPerGame, avgAbsoluteGoalDiffPerGame),
   }));
+
+  if (official) return simulateOfficialOdds(teams, config, official, tieRate);
 
   const seasonProgress = calculateSeasonProgress(teams, seasonGames);
   const teamMap = new Map(teams.map((team) => [team.team_id, team]));
@@ -166,6 +178,59 @@ export function calculatePlayoffOdds(
       ),
     };
   });
+}
+
+// Count definite and possible slots separately. No presentation-order winner,
+// wins-based bounds, or probability redistribution for an unresolved tie.
+function simulateOfficialOdds(teams: (TeamStanding & {strength: number})[], config: PlayoffOddsConfig,
+  {meetings, remainingGames}: OfficialEvidence, tieRate: number): TeamPlayoffOdds[] {
+  const ids = new Set(teams.map(t => t.team_id));
+  const fixtures = remainingGames.filter(g => ids.has(g.homeTeamId) && ids.has(g.awayTeamId));
+  const samples = fixtures.length ? SIMULATION_COUNT : 1;
+  const counts = new Map(teams.map(t => [t.team_id, {teamId:t.team_id, oddsOfFinishingFirst:0, oddsOfMakingPlayoffs:0, firstUpper:0, playoffUpper:0}]));
+  const divisionPools = new Map<string, string[]>();
+  if (config.useDivisionPlayoffs) for (const team of teams) {
+    if (!team.division_id) continue;
+    const pool = divisionPools.get(team.division_id);
+    if (pool) pool.push(team.team_id); else divisionPools.set(team.division_id,[team.team_id]);
+  }
+  function tally(ranked: ReturnType<typeof rankHockeyLifeStandings>, cut: number, first: boolean) {
+    let end = ranked.length;
+    for (let i = ranked.length - 1; i >= 0; --i) {
+      const {team_id,displayRank} = ranked[i];
+      if (ranked[i+1]?.displayRank !== displayRank) end = i+1;
+      const count = counts.get(team_id)!;
+      if (end <= cut) count[first ? 'oddsOfFinishingFirst' : 'oddsOfMakingPlayoffs']++;
+      if (displayRank <= cut) count[first ? 'firstUpper' : 'playoffUpper']++;
+    }
+  }
+  for (let i=0; i<samples; i++) {
+    const rng = createSeededRng(buildSimulationSeed(teams, fixtures, i));
+    const pool = teams.map(t => ({...t}));
+    const byId = new Map(pool.map(t => [t.team_id,t]));
+    const evidence = [...meetings];
+    for (const {homeTeamId,awayTeamId} of fixtures) {
+      const home = byId.get(homeTeamId)!, away = byId.get(awayTeamId)!;
+      const prior = home.points;
+      simulateGame(home,away,tieRate,rng);
+      // Draw a small scoreline consistent with the modelled outcome; both
+      // H2H and the season GD/GF fallbacks must see that same final score.
+      const low = Math.floor(rng()*5), margin = 1 + Math.floor(rng()*3);
+      const hs = low + (home.points-prior === 2 ? margin : 0);
+      const as = low + (home.points-prior === 0 ? margin : 0);
+      home.goals_for+=hs; home.goals_against+=as; home.goal_differential+=hs-as;
+      away.goals_for+=as; away.goals_against+=hs; away.goal_differential+=as-hs;
+      evidence.push({home_team_id:homeTeamId,away_team_id:awayTeamId,home_score:hs,away_score:as});
+    }
+    const overall = rankHockeyLifeStandings(pool,evidence);
+    tally(overall,1,true);
+    if (config.useDivisionPlayoffs) {
+      for (const members of divisionPools.values()) tally(rankHockeyLifeStandings(members.map(id=>byId.get(id)!),evidence),
+        config.playoffTeamsPerDivision ?? config.playoffTeamsTotal ?? 0,false);
+    } else tally(overall,config.playoffTeamsTotal ?? 0,false);
+  }
+  return [...counts.values()].map(c=>({teamId:c.teamId, oddsOfFinishingFirst:c.oddsOfFinishingFirst/samples,
+    oddsOfMakingPlayoffs:c.oddsOfMakingPlayoffs/samples, firstUpper:c.firstUpper/samples, playoffUpper:c.playoffUpper/samples}));
 }
 
 function computeTeamStrength(team: TeamStanding, avgPointsPerGame: number, avgAbsoluteGoalDiffPerGame: number): number {

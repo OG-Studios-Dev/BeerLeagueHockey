@@ -43,8 +43,6 @@ describe('calculatePlayoffOdds', () => {
 
 function buildStanding(overrides: Partial<TeamStanding> & Pick<TeamStanding, 'team_id' | 'team_name'>): TeamStanding {
   return {
-    team_id: overrides.team_id,
-    team_name: overrides.team_name,
     team_logo: null,
     division_id: null,
     division_name: null,
@@ -90,3 +88,31 @@ function buildGame(id: string, homeTeamId: string, awayTeamId: string): Schedule
     },
   };
 }
+
+const team = (id: string, points: number, gd: number, division = 'east') => buildStanding({team_id:id, team_name:id,
+  points, goal_differential:gd, division_id:division, goals_for:20, wins:id === 'F' ? 5 : 0});
+const scored = (home_team_id: string, away_team_id: string, home_score=2, away_score=1) =>
+  ({home_team_id,away_team_id,home_score,away_score});
+
+test('completed H2H odds award the qualifying spot to Bad Bunny before wins or GD',()=>{
+  const rows=[team('L',12,4),team('F',9,-1),team('B',9,-4)];
+  const odds=calculatePlayoffOdds(rows,[],{playoffTeamsTotal:2},{meetings:[scored('B','F',3,2),scored('F','B',6,6),scored('B','F',3,3)],remainingGames:[]});
+  expect(odds.find(o=>o.teamId==='B')?.oddsOfMakingPlayoffs).toBe(1);
+  expect(odds.find(o=>o.teamId==='F')?.oddsOfMakingPlayoffs).toBe(0);
+});
+test('a simulated final is itself H2H evidence, even when wins and season GD imply elimination',()=>{
+  // B can only reach F by winning the sole B-F game. Its simulated direct win must then decide the tie.
+  const rows=[team('F',9,100),team('B',7,-100)];
+  const run=()=>calculatePlayoffOdds(rows,[],{playoffTeamsTotal:1},{meetings:[],remainingGames:[{id:'g',homeTeamId:'B',awayTeamId:'F'}]});
+  const odds=run();const b=odds.find(o=>o.teamId==='B')!;
+  expect(b.oddsOfFinishingFirst).toBeGreaterThan(0);expect(b.oddsOfFinishingFirst).toBeLessThan(1);
+  expect(b.oddsOfMakingPlayoffs).toBe(b.oddsOfFinishingFirst);expect(run()).toEqual(odds);
+});
+test('division qualification reranks the original tied pool and preserves unresolved cutoff intervals',()=>{
+  const rows=[team('B',9,0),team('F',9,0),team('W',9,8,'west')];
+  const odds=calculatePlayoffOdds(rows,[],{useDivisionPlayoffs:true,playoffTeamsPerDivision:1},
+    {meetings:[scored('B','F',0,0),scored('F','W')],remainingGames:[]});
+  expect(odds.find(o=>o.teamId==='F')).toMatchObject({oddsOfFinishingFirst:1,oddsOfMakingPlayoffs:0,playoffUpper:1});
+  expect(odds.find(o=>o.teamId==='B')).toMatchObject({oddsOfMakingPlayoffs:0,playoffUpper:1});
+  expect(odds.find(o=>o.teamId==='W')?.oddsOfMakingPlayoffs).toBe(1);
+});

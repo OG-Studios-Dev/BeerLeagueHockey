@@ -1,10 +1,10 @@
+import { getPublicPositions } from '@/lib/standings/public-positions';
 import { NextRequest, NextResponse } from 'next/server';
 
 import {
   getCurrentSeason,
   getDivisions,
   getLeagueBySlug,
-  getStandings,
   getUnifiedSkaterStatsRows,
   hasPlatformSubscription,
 } from '@/lib/data';
@@ -22,7 +22,7 @@ export const MAX_RESPONSE_BYTES = 256 * 1024;
 
 const SUCCESS_CACHE_CONTROL = 'public, s-maxage=60, stale-while-revalidate=300';
 const ERROR_CACHE_CONTROL = 'no-store';
-const ALLOWED_QUERY_PARAMETERS = new Set(['leagueSlug', 'seasonId', 'divisionId']);
+const ALLOWED_QUERY_PARAMETERS = new Set(['leagueSlug', 'seasonId', 'divisionId', 'schemaVersion']);
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PRODUCTION_DOMAIN = 'beerleaguehockey.ca';
@@ -241,13 +241,13 @@ function getTenantHost(hostHeader: string | null): TenantHost {
 }
 
 function validateQuery(request: NextRequest):
-  | { leagueSlug: string; seasonId?: string; divisionId?: string }
+  | { leagueSlug: string; seasonId?: string; divisionId?: string; schemaVersion: 1 | 2 }
   | NextResponse {
   const params = request.nextUrl.searchParams;
 
   for (const key of params.keys()) {
     if (!ALLOWED_QUERY_PARAMETERS.has(key)) {
-      return jsonError(400, 'INVALID_QUERY', 'Only leagueSlug, seasonId, and divisionId are allowed.');
+      return jsonError(400, 'INVALID_QUERY', 'Only leagueSlug, seasonId, divisionId, and schemaVersion are allowed.');
     }
   }
 
@@ -275,7 +275,9 @@ function validateQuery(request: NextRequest):
     return jsonError(400, 'INVALID_DIVISION_ID', 'divisionId must be a UUID.');
   }
 
-  return { leagueSlug, seasonId, divisionId };
+  const version = params.get('schemaVersion') ?? '1';
+  if (version !== '1' && version !== '2') return jsonError(400, 'INVALID_QUERY', 'Unsupported Home schema version.');
+  return { leagueSlug, seasonId, divisionId, schemaVersion: version === '2' ? 2 : PUBLIC_HOME_SCHEMA_VERSION };
 }
 
 export async function handlePublicHomeRequest(request: NextRequest): Promise<NextResponse> {
@@ -288,7 +290,7 @@ export async function handlePublicHomeRequest(request: NextRequest): Promise<Nex
   const validated = validateQuery(request);
   if (validated instanceof NextResponse) return validated;
 
-  const { leagueSlug, seasonId: expectedSeasonId, divisionId } = validated;
+  const { leagueSlug, seasonId: expectedSeasonId, divisionId, schemaVersion } = validated;
   const tenantHost = getTenantHost(request.headers.get('host'));
   if (tenantHost.kind === 'slug' && tenantHost.slug !== leagueSlug) {
     return jsonError(400, 'TENANT_MISMATCH', 'leagueSlug does not match the tenant host.');
@@ -352,7 +354,7 @@ export async function handlePublicHomeRequest(request: NextRequest): Promise<Nex
     // Never pass null/undefined to the unified producer: those values select
     // all-time data. A league without an operational season has factual empties.
     if (presentationSeason) {
-      const [canonicalLeaderRows, canonicalStandingRows] = await Promise.all([
+      const [canonicalLeaderRows, positions] = await Promise.all([
         getUnifiedSkaterStatsRows(
           league.id,
           presentationSeason.id,
@@ -360,22 +362,24 @@ export async function handlePublicHomeRequest(request: NextRequest): Promise<Nex
           league.slug,
           presentationSeason.name,
         ),
-        getStandings(league.id, presentationSeason.id),
+        getPublicPositions(league, presentationSeason),
       ]);
 
       leaders = buildPublicHomeLeaders(canonicalLeaderRows);
-      const selectedStandings = divisionId
-        ? canonicalStandingRows.filter((standing) => standing.division_id === divisionId)
-        : canonicalStandingRows;
+      const selectedStandings = divisionId ? positions.byDivision[divisionId] ?? [] : positions.overall;
 
       if (selectedStandings.length > MAX_STANDINGS_ROWS) {
         throw new PayloadLimitError('standing row limit exceeded');
       }
-      standings = selectedStandings.map(mapStanding);
+      // Keep v1 exact for installed clients. v2 carries competition position:
+      // row order alone cannot encode a shared place.
+      standings = selectedStandings.map((row, i) => schemaVersion === 2
+        ? { ...mapStanding(row), position: row.displayRank ?? i + 1 }
+        : mapStanding(row));
     }
 
     const payload = {
-      schemaVersion: PUBLIC_HOME_SCHEMA_VERSION,
+      schemaVersion,
       leagueId: league.id,
       leagueSlug: league.slug,
       presentationSeason: presentationSeason

@@ -49,7 +49,10 @@ export interface PlayoffPreviewConfig {
   useDivisionPlayoffs?: boolean | null;
 }
 
+export const UNRESOLVED_SEEDING = 'Projected seeding is unresolved for teams still tied after goals for.';
+
 export interface PreviewStandingsRow {
+  displayRank?: number;
   team_id: string;
   team_name: string;
   team_logo: string | null;
@@ -72,6 +75,7 @@ function getRoundLabel(roundNumber: number, totalRounds: number): string {
 
 export function buildPlayoffPreviewContext(
   standings: PreviewStandingsRow[],
+  divisionMode?: boolean,
 ): PlayoffPreviewContext {
   const divisionMap = new Map<string, PlayoffPreviewDivisionOption>();
 
@@ -97,7 +101,7 @@ export function buildPlayoffPreviewContext(
 
   return {
     availableDivisions,
-    requiresDivisionSelection: availableDivisions.length > 1,
+    requiresDivisionSelection: divisionMode ?? availableDivisions.length > 1,
     totalTeams: standings.length,
   };
 }
@@ -106,9 +110,10 @@ export function buildPlayoffPreview(
   standings: PreviewStandingsRow[],
   config: PlayoffPreviewConfig,
   divisionId?: string | null,
+  divisionMode?: boolean,
 ): { success: true; data: PlayoffPreview } | { success: false; error: string } {
   const sortedStandings = sortStandings(standings);
-  const context = buildPlayoffPreviewContext(sortedStandings);
+  const context = buildPlayoffPreviewContext(sortedStandings, divisionMode);
 
   if (sortedStandings.length === 0) {
     return { success: false, error: 'No standings data available yet — games need to be played first.' };
@@ -122,6 +127,8 @@ export function buildPlayoffPreview(
     ? context.availableDivisions.find((division) => division.id === divisionId) ?? null
     : null;
 
+  if (divisionMode === false && divisionId) return { success: false, error: 'This season projects a league-wide bracket.' };
+
   if (divisionId && !selectedDivision) {
     return { success: false, error: 'Selected division was not found in the current standings.' };
   }
@@ -130,9 +137,16 @@ export function buildPlayoffPreview(
     ? sortedStandings.filter((row) => row.division_id === selectedDivision.id)
     : sortedStandings;
 
-  const playoffLimit = selectedDivision
-    ? config.playoffTeamsPerDivision ?? config.playoffTeamsTotal ?? Math.min(8, scopedStandings.length)
-    : config.playoffTeamsTotal ?? Math.min(8, scopedStandings.length);
+  const configuredLimit = selectedDivision ? config.playoffTeamsPerDivision ?? config.playoffTeamsTotal : config.playoffTeamsTotal;
+  if (divisionMode !== undefined && (!Number.isSafeInteger(configuredLimit) || (configuredLimit ?? 0) < 2)) {
+    return { success: false, error: 'A qualifying-team count is needed to project this playoff field.' };
+  }
+  const playoffLimit = configuredLimit ?? Math.min(8, scopedStandings.length);
+
+  // An ID may stabilize table order, but cannot break a sporting tie in
+  // the field or across its cut. Ties entirely below the cut are harmless.
+  if (scopedStandings.some((row, i) => i > 0 && i <= playoffLimit && row.displayRank !== undefined
+    && row.displayRank === scopedStandings[i - 1].displayRank)) return { success: false, error: UNRESOLVED_SEEDING };
 
   const playoffTeams = scopedStandings.slice(0, playoffLimit).map((row, index) => ({
     teamId: row.team_id,

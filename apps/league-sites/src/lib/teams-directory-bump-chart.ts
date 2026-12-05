@@ -40,6 +40,7 @@ export interface TeamsDirectoryBumpChartTeam {
   logoUrl: string | null;
   primaryColor: string;
   divisionId: string | null;
+  divisionPosition?: number;
   metrics: Record<TeamsDirectoryBumpChartMetricKey, TeamsDirectoryBumpChartMetric>;
 }
 
@@ -51,9 +52,7 @@ export interface TeamsDirectoryBumpChartData {
 }
 
 export function rerankTeamsDirectoryBumpChartTeams(teams: TeamsDirectoryBumpChartTeam[]): TeamsDirectoryBumpChartTeam[] {
-  if (teams.length <= 1) {
-    return teams;
-  }
+  if (teams.length <= 1 && teams[0]?.divisionPosition === undefined) return teams;
 
   const rerankedMetrics = new Map<TeamsDirectoryBumpChartMetricKey, Map<string, number>>();
 
@@ -77,7 +76,8 @@ export function rerankTeamsDirectoryBumpChartTeams(teams: TeamsDirectoryBumpChar
         column.key,
         {
           ...team.metrics[column.key],
-          rank: rerankedMetrics.get(column.key)?.get(team.teamId) || team.metrics[column.key].rank,
+          rank: (column.key === 'overall' ? team.divisionPosition : undefined)
+            ?? rerankedMetrics.get(column.key)?.get(team.teamId) ?? team.metrics[column.key].rank,
         },
       ]),
     ) as Record<TeamsDirectoryBumpChartMetricKey, TeamsDirectoryBumpChartMetric>,
@@ -188,6 +188,7 @@ interface BuildTeamsDirectoryBumpChartInput {
   seasonId: string;
   teams: Team[];
   standings: TeamStanding[];
+  divisionPositions?: ReadonlyMap<string, number>;
   commitment: TeamCommitmentSnapshot[];
   scoringDepth: TeamScoringDepthSnapshot[];
 }
@@ -235,6 +236,7 @@ export function buildTeamsDirectoryBumpChartData({
   seasonId,
   teams,
   standings,
+  divisionPositions,
   commitment,
   scoringDepth,
 }: BuildTeamsDirectoryBumpChartInput): TeamsDirectoryBumpChartData | null {
@@ -364,10 +366,11 @@ export function buildTeamsDirectoryBumpChartData({
       teamSlug: team?.slug || standing.team_id,
       logoUrl: team?.logo_url || team?.logo || standing.team_logo || null,
       primaryColor: team ? resolveTeamPrimaryColor(team) : 'var(--league-primary)',
-      divisionId: team?.division_id || standing.division_id || null,
+      divisionId: divisionPositions ? standing.division_id ?? null : team?.division_id || standing.division_id || null,
+      divisionPosition: divisionPositions?.get(standing.team_id),
       metrics: {
         overall: {
-          rank: overallRanks.get(standing.team_id) || totalTeams,
+          rank: standing.displayRank ?? overallRanks.get(standing.team_id) ?? totalTeams,
           value: standing.points,
           valueLabel: `${standing.points} pts`,
         },

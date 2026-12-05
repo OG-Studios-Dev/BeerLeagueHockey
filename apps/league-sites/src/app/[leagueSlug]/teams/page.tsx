@@ -1,3 +1,4 @@
+import { getPublicPositions } from '@/lib/standings/public-positions';
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { SubscriptionWall } from '@/components/shared';
@@ -39,8 +40,8 @@ export default async function TeamsPage({ params, searchParams }: TeamsPageProps
 
   const selectedSeason = seasons.find(s => s.id === selectedSeasonId) || defaultSeason;
   const shouldShowBumpChart = Boolean(defaultSeason?.id && selectedSeasonId === defaultSeason.id);
-  const bumpChartData = shouldShowBumpChart
-    ? await getTeamsDirectoryBumpChartData(league.id, selectedSeasonId, teams)
+  const bumpChartData = shouldShowBumpChart && selectedSeasonId && teams.length
+    ? await getTeamsDirectoryBumpChartData(league.id, selectedSeasonId, teams, await getPublicPositions(league, defaultSeason))
     : null;
 
   const teamsJsonLd = buildTeamsJsonLd(teams, league, leagueSlug);
