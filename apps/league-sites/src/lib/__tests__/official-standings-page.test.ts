@@ -135,9 +135,13 @@ test('uses the projected seed from the actual table order without changing seaso
   expect([...bracket.matchAll(/aria-label="(Bad Bunny|FitzRays)"/g)].map(m => m[1])).toEqual(['Bad Bunny', 'FitzRays']);
   expect(rankBadges(html)).toEqual([1, 2]);
   const body = html.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/)![1];
-  const cells = [...body.split('</tr>')[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)]
-    .map(m => m[1].replace(/<[^>]*>/g, '').trim());
-  expect(cells.slice(1)).toEqual(['9','3','3','0','3','9','33','37','-4']);
+  const statCells = [...body.split('</tr>')[0].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].slice(1);
+  // A stat is a literal integer or one styled integer. Never strip arbitrary markup.
+  const values = statCells.map(([, cell]) => {
+    const value = cell.trim();
+    return /^-?\d+$/.test(value) ? value : /^<span class="[^"]*">(-?\d+)<\/span>$/.exec(value)?.[1];
+  });
+  expect(values).toEqual(['9','3','3','0','3','9','33','37','-4']);
 });
 test('season points form disjoint groups; extra meetings against outsiders do not count', async () => {
   results.push(stats('h', 10, 7, -9), stats('l', 8, 70, 9));
