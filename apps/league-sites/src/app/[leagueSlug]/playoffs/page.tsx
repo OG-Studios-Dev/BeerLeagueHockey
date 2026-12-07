@@ -1,3 +1,4 @@
+import React from 'react';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { Trophy, Crown } from 'lucide-react';
@@ -5,6 +6,7 @@ import type { Metadata } from 'next';
 import { getLeagueBySlug, getSeasons, getCurrentSeason, getStandings } from '@/lib/data';
 import { hasHeadToHeadRules, isHockeyLife } from '@/lib/standings/hockey-life-ranking';
 import { readPublicStandingsConfig } from '@/lib/standings/public-positions';
+import { FALL_26, readPublishedBracket, type PlayoffSeries } from '@/lib/playoffs/published-bracket';
 import { createClient } from '@/lib/supabase/server';
 import { SeasonSelector } from '@/components/SeasonSelector';
 import { PlayoffPreviewPanel } from '@/components/playoffs/PlayoffPreviewPanel';
@@ -12,7 +14,7 @@ import { buildPlayoffPreviewContext, type PlayoffPreviewContext } from '@/lib/pl
 
 interface PlayoffsPageProps {
   params: Promise<{ leagueSlug: string }>;
-  searchParams: Promise<{ season?: string }>;
+  searchParams: Promise<{ season?: string | string[]; preview?: string | string[] }>;
 }
 
 export async function generateMetadata({
@@ -27,25 +29,6 @@ export async function generateMetadata({
     title: `Playoff Bracket | ${league.name}`,
     description: `Follow the ${league.name} playoff bracket and series results`,
   };
-}
-
-interface PlayoffSeries {
-  division_id: string | null;
-  division_name: string | null;
-  id: string;
-  round_number: number;
-  series_number: number;
-  high_seed_id: string | null;
-  low_seed_id: string | null;
-  high_seed_wins: number;
-  low_seed_wins: number;
-  winner_id: string | null;
-  status: string;
-  high_seed: { name: string; logo_url: string | null } | null;
-  low_seed: { name: string; logo_url: string | null } | null;
-  winner: { name: string } | null;
-  next_game_at?: string | null;
-  next_game_location?: string | null;
 }
 
 const PLAYOFF_SERIES_DIVISION_ID_MISSING =
@@ -246,7 +229,7 @@ function TeamRow({
   );
 }
 
-function SeriesCard({ series, totalRounds: _totalRounds }: { series: PlayoffSeries; totalRounds: number }) {
+function SeriesCard({ series, publicFixture }: { series: PlayoffSeries; publicFixture?: { slug: string; timezone: string } }) {
   const isCompleted = series.status === 'completed';
   const hasTeams = series.high_seed_id || series.low_seed_id;
   const isByeHigh = series.high_seed_id === null;
@@ -267,7 +250,7 @@ function SeriesCard({ series, totalRounds: _totalRounds }: { series: PlayoffSeri
         logoUrl={series.high_seed?.logo_url}
         wins={series.high_seed_wins}
         isWinner={isCompleted && series.winner_id === series.high_seed_id}
-        isBye={isByeHigh && series.low_seed_id !== null}
+        isBye={isByeHigh && series.low_seed_id !== null && (!publicFixture || (isCompleted && series.winner_id === series.low_seed_id))}
       />
       <div className="h-px bg-white/10 mx-2" />
       <TeamRow
@@ -275,15 +258,18 @@ function SeriesCard({ series, totalRounds: _totalRounds }: { series: PlayoffSeri
         logoUrl={series.low_seed?.logo_url}
         wins={series.low_seed_wins}
         isWinner={isCompleted && series.winner_id === series.low_seed_id}
-        isBye={isByeLow && series.high_seed_id !== null}
+        isBye={isByeLow && series.high_seed_id !== null && (!publicFixture || (isCompleted && series.winner_id === series.high_seed_id))}
       />
       {series.next_game_at ? (
         <div className="border-t border-white/10 px-3 py-2">
           <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--color-text-secondary)] opacity-70">
-            Next Game
+            {publicFixture && series.next_game_id ? (
+              <Link href={`/${publicFixture.slug}/games/${series.next_game_id}`} className="underline">Next Game</Link>
+            ) : 'Next Game'}
           </p>
           <p className="mt-1 text-xs font-medium text-[var(--color-text-primary)]">
             {new Date(series.next_game_at).toLocaleString('en-US', {
+              timeZone: publicFixture?.timezone,
               month: 'short',
               day: 'numeric',
               hour: 'numeric',
@@ -358,27 +344,41 @@ function groupPlayoffSections(series: PlayoffSeries[]): PlayoffSection[] {
 
 export default async function PlayoffsPage({ params, searchParams }: PlayoffsPageProps) {
   const { leagueSlug } = await params;
-  const { season: seasonParam } = await searchParams;
+  const { season: seasonParam, preview } = await searchParams;
 
   const league = await getLeagueBySlug(leagueSlug);
   if (!league) notFound();
 
-  const [seasons, defaultSeason] = await Promise.all([
-    getSeasons(league.id),
-    getCurrentSeason(league.id),
-  ]);
+  const checkCurrent = isHockeyLife(league) && (seasonParam === undefined || seasonParam === FALL_26);
+  const policy = checkCurrent ? { strict: true } : undefined;
+  const lookups = [getSeasons(league.id, policy), getCurrentSeason(league.id, policy)] as const;
+  const selection = checkCurrent
+    ? await Promise.allSettled(lookups).then(([list, current]) => {
+        if (current.status === 'rejected') return null;
+        // Only a known non-Fall default can render without the selector list.
+        if (list.status === 'rejected' && (seasonParam !== undefined || !current.value || current.value.id === FALL_26)) return null;
+        const seasons = list.status === 'fulfilled' ? list.value : [];
+        return [seasons, current.value] as const;
+      })
+    : await Promise.all(lookups);
+  const [seasons, defaultSeason] = selection ?? [[], null];
 
   const activeSeason = seasonParam
     ? seasons.find((s) => s.id === seasonParam) ?? defaultSeason
     : defaultSeason;
 
-  const [series, previewContext] = activeSeason
-    ? await Promise.all([
+  const fall26 = isHockeyLife(league) && activeSeason?.id === FALL_26 && (!defaultSeason || defaultSeason.id === FALL_26);
+  const official = fall26 && activeSeason
+    ? await readPublishedBracket({ league, slug: leagueSlug, selected: activeSeason, current: defaultSeason,
+        visible: seasons, requested: seasonParam, editor: preview !== undefined })
+    : selection && checkCurrent && !defaultSeason && (seasonParam === FALL_26 || seasons.some(s => s.id === FALL_26))
+      ? { state: 'hidden' as const } : null;
+  const [series, previewContext] = official
+    ? official.state === 'published' ? [official.series, official.preview] : [[], null]
+    : activeSeason ? await Promise.all([
         getPlayoffBracket(league.id, activeSeason.id),
         getPlayoffPreviewContextData(league, activeSeason, activeSeason.id === defaultSeason?.id).catch(() => null),
-      ])
-    : [[], null];
-
+      ]) : [[], null];
   const hasBracket = series.length > 0;
   const sections = hasBracket ? groupPlayoffSections(series) : [];
   const multipleSections = sections.length > 1;
@@ -413,7 +413,7 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
           </div>
         )}
 
-        {activeSeason && !previewContext && <p>Projected seeding is unavailable.</p>}
+        {!official && activeSeason && !previewContext && <p>Projected seeding is unavailable.</p>}
         {activeSeason && previewContext && (
           <PlayoffPreviewPanel
             leagueId={league.id}
@@ -464,8 +464,13 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
         )}
 
         {/* Bracket */}
-        {hasBracket ? (
+        {official?.state === 'hidden' ? (
+          <p role="status">The official bracket is not published on this page.</p>
+        ) : !selection || official?.state === 'unavailable' ? (
+          <p role="status">The official bracket is temporarily unavailable.</p>
+        ) : hasBracket ? (
           <div className="space-y-8">
+            {fall26 && <h2 className="text-xl font-bold">Official Bracket</h2>}
             {sections.map((section) => (
               <section key={section.key}>
                 {(multipleSections || section.divisionName) && (
@@ -500,7 +505,7 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
                                 key={entry.id}
                                 style={{ marginTop: round > 1 ? `${Math.pow(2, round - 2) * 0.5}rem` : 0 }}
                               >
-                                <SeriesCard series={entry} totalRounds={section.rounds} />
+                                <SeriesCard series={entry} publicFixture={fall26 ? { slug: leagueSlug, timezone: 'America/Toronto' } : undefined} />
                               </div>
                             ))}
                           </div>
@@ -512,6 +517,8 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
               </section>
             ))}
           </div>
+        ) : official?.state === 'published' ? (
+          <p role="status">No official playoff series have been published for this season.</p>
         ) : (
           <div className="rounded-[32px] border border-[var(--color-border)] bg-[var(--color-surface)]/62 py-20 text-center">
             <Trophy className="w-12 h-12 mx-auto mb-4 text-[var(--league-primary)]/70" />
