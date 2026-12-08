@@ -312,17 +312,18 @@ async function verifiedBlob(blob: Blob | null, asset: NewspaperMediaAsset, label
 /** Explicit-publish-only, create-only promotion with source and destination readback. */
 export async function promoteApprovedMedia(manifest: NewspaperMediaManifest, storage: MediaStorageAdapter): Promise<void> {
   const validated = validateMediaManifest(manifest);
+  // A bad later source must not leave earlier artwork in public storage.
+  const prepared: { asset: NewspaperMediaAsset; body: Blob }[] = [];
   for (const asset of validated.assets) {
     const source = await storage.download(NEWSPAPER_PRIVATE_MEDIA_BUCKET, asset.privatePath);
     if (source.error) throw new Error('Approved private artwork could not be read.');
     const bytes = await verifiedBlob(source.data, asset, 'Private');
     const ownedBytes = new Uint8Array(bytes.byteLength);
     ownedBytes.set(bytes);
-    const upload = await storage.uploadCreateOnly(
-      NEWSPAPER_PUBLIC_MEDIA_BUCKET,
-      asset.publicPath,
-      new Blob([ownedBytes.buffer], { type: 'image/png' }),
-    );
+    prepared.push({ asset, body: new Blob([ownedBytes.buffer], { type: 'image/png' }) });
+  }
+  for (const { asset, body } of prepared) {
+    const upload = await storage.uploadCreateOnly(NEWSPAPER_PUBLIC_MEDIA_BUCKET, asset.publicPath, body);
     if (upload.error && !storageErrorIsConflict(upload.error)) throw new Error('Approved artwork could not be promoted.');
     const destination = await storage.download(NEWSPAPER_PUBLIC_MEDIA_BUCKET, asset.publicPath);
     if (destination.error) throw new Error('Promoted artwork could not be verified.');
