@@ -122,6 +122,15 @@ export default async function PlatformAdminPage() {
         <p className="text-sm text-neutral-500 ml-11">Beer League Hockey · internal admin</p>
       </div>
 
+      {process.env.VERCEL_ENV === 'production' && (
+        <form method="post" action="/api/hockey-life-times/check-private-art" target="_blank" rel="noopener">
+          <button type="submit" className="rounded-lg border border-neutral-700 px-3 py-2 text-sm text-white hover:bg-neutral-800">
+            Verify Times artwork catalog
+          </button>
+          <p className="mt-1 text-xs text-neutral-400">Read-only. Opens a count-only result in a new tab; does not generate an edition.</p>
+        </form>
+      )}
+
       {/* Key Metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
         {keyStats.map((s) => (
