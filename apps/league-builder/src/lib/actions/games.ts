@@ -2,13 +2,13 @@
 
 import { createClient, createServiceRoleClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { MAX_SCORE_VALUE } from '@/lib/games/constants';
 
 // ==============================================================================
 // CONSTANTS
 // ==============================================================================
 
 const MAX_BULK_OPERATIONS = 100;
-const MAX_SCORE_VALUE = 99;
 const VALID_GAME_STATUSES = ['scheduled', 'in_progress', 'completed', 'cancelled', 'postponed'] as const;
 
 // ==============================================================================
