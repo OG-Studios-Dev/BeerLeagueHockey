@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import type { Game } from '@/lib/actions/games';
 import { updateGame, rescheduleGame } from '@/lib/actions/games';
+import { MAX_SCORE_VALUE } from '@/lib/games/constants';
 import { format } from 'date-fns';
 import { Calendar, MapPin, Edit, AlertTriangle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -23,6 +24,16 @@ interface GameEditModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: (game: Game) => void;
+}
+
+function parseScoreInput(value: string): number | undefined {
+  const normalized = value.trim();
+  if (!/^\d+$/.test(normalized)) return undefined;
+
+  const score = Number(normalized);
+  return Number.isSafeInteger(score) && score <= MAX_SCORE_VALUE
+    ? score
+    : undefined;
 }
 
 export function GameEditModal({
@@ -36,8 +47,10 @@ export function GameEditModal({
     format(new Date(game.scheduled_at), "yyyy-MM-dd'T'HH:mm")
   );
   const [location, setLocation] = useState(game.location || '');
-  const [homeScore, setHomeScore] = useState(game.home_score.toString());
-  const [awayScore, setAwayScore] = useState(game.away_score.toString());
+  const [homeScore, setHomeScore] = useState(game.home_score?.toString() ?? '');
+  const [awayScore, setAwayScore] = useState(game.away_score?.toString() ?? '');
+  const [homeScoreTouched, setHomeScoreTouched] = useState(false);
+  const [awayScoreTouched, setAwayScoreTouched] = useState(false);
 
   const isScheduledDateChanged =
     format(new Date(game.scheduled_at), "yyyy-MM-dd'T'HH:mm") !== scheduledAt;
@@ -47,6 +60,25 @@ export function GameEditModal({
     setLoading(true);
 
     try {
+      const scoreFieldsAreBlank = homeScore.trim() === '' && awayScore.trim() === '';
+      const persistedScoresAreUnset = game.home_score == null && game.away_score == null;
+      const scoreEntryAttempted =
+        homeScoreTouched || awayScoreTouched || !scoreFieldsAreBlank;
+      let scoreUpdates: { home_score: number; away_score: number } | undefined;
+
+      if (!persistedScoresAreUnset || scoreEntryAttempted) {
+        const parsedHomeScore = parseScoreInput(homeScore);
+        const parsedAwayScore = parseScoreInput(awayScore);
+        if (parsedHomeScore === undefined || parsedAwayScore === undefined) {
+          toast.error(`Enter both scores as whole numbers between 0 and ${MAX_SCORE_VALUE}`);
+          return;
+        }
+        scoreUpdates = {
+          home_score: parsedHomeScore,
+          away_score: parsedAwayScore,
+        };
+      }
+
       // If date changed, use reschedule action
       if (isScheduledDateChanged) {
         const result = await rescheduleGame(
@@ -62,13 +94,11 @@ export function GameEditModal({
 
         // If scores also changed, update them separately
         if (
-          parseInt(homeScore) !== game.home_score ||
-          parseInt(awayScore) !== game.away_score
+          scoreUpdates &&
+          (scoreUpdates.home_score !== game.home_score ||
+            scoreUpdates.away_score !== game.away_score)
         ) {
-          const scoreResult = await updateGame(game.id, {
-            home_score: parseInt(homeScore),
-            away_score: parseInt(awayScore),
-          });
+          const scoreResult = await updateGame(game.id, scoreUpdates);
 
           if (!scoreResult.success) {
             toast.error('Game rescheduled but score update failed');
@@ -84,8 +114,7 @@ export function GameEditModal({
         // Regular update
         const result = await updateGame(game.id, {
           location: location || undefined,
-          home_score: parseInt(homeScore),
-          away_score: parseInt(awayScore),
+          ...(scoreUpdates ?? {}),
         });
 
         if (!result.success) {
@@ -192,7 +221,10 @@ export function GameEditModal({
                 type="number"
                 min="0"
                 value={homeScore}
-                onChange={(e) => setHomeScore(e.target.value)}
+                onChange={(e) => {
+                  setHomeScore(e.target.value);
+                  setHomeScoreTouched(true);
+                }}
                 className="bg-neutral-900 border-white/10 text-white text-center text-xl font-bold focus:ring-rink-500 focus:border-rink-500"
               />
             </div>
@@ -205,7 +237,10 @@ export function GameEditModal({
                 type="number"
                 min="0"
                 value={awayScore}
-                onChange={(e) => setAwayScore(e.target.value)}
+                onChange={(e) => {
+                  setAwayScore(e.target.value);
+                  setAwayScoreTouched(true);
+                }}
                 className="bg-neutral-900 border-white/10 text-white text-center text-xl font-bold focus:ring-rink-500 focus:border-rink-500"
               />
             </div>
