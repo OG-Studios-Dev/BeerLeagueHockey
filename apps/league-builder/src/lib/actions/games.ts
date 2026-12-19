@@ -590,7 +590,8 @@ export interface UpdateGameInput {
 
 export async function updateGame(
   gameId: string,
-  updates: UpdateGameInput
+  updates: UpdateGameInput,
+  expected?: Pick<Game, 'league_id' | 'season_id' | 'home_team_id' | 'away_team_id' | 'home_score' | 'away_score'>,
 ): Promise<ActionResult<Game>> {
   try {
     // Input validation
@@ -637,25 +638,60 @@ export async function updateGame(
       return { success: false, error: 'Unauthorized' };
     }
 
-    // Update game
-    const { data, error } = await serviceClient
+    const completing = updates.status === 'completed';
+    const stale = 'Game changed. Refresh and confirm the score again.';
+    const mutation = serviceClient
       .from('games')
       .update({
-        ...updates,
+        ...(completing ? { status: 'completed' as const } : updates),
         updated_at: new Date().toISOString(),
       })
-      .eq('id', gameId)
+      .eq('id', gameId);
+
+    if (updates.status === 'in_progress') {
+      // A confirmation left open must not restart a completed or locked game.
+      if (currentGame.status !== 'scheduled' || currentGame.stats_locked_at != null) {
+        return { success: false, error: stale };
+      }
+      mutation.eq('status', 'scheduled').eq('league_id', currentGame.league_id).is('stats_locked_at', null);
+    }
+    if (completing) {
+      const { league_id, season_id, home_team_id, away_team_id, home_score, away_score,
+        playoff_series_id, game_type } = currentGame;
+      // The season sheet passes both scores inline. Treat them as expectations, never writes.
+      const scores = expected ?? updates;
+      if (currentGame.status !== 'scheduled' || home_score == null || away_score == null
+        || scores.home_score !== home_score || scores.away_score !== away_score
+        || (expected && (expected.league_id !== league_id || expected.season_id !== season_id
+          || expected.home_team_id !== home_team_id || expected.away_team_id !== away_team_id))) {
+        return { success: false, error: stale };
+      }
+      if (home_score === away_score && (playoff_series_id != null || game_type === 'playoff')) {
+        return { success: false, error: 'A playoff game cannot end in a tie' };
+      }
+      // Compare again in the UPDATE: scoring can start or change after either read.
+      mutation.eq('status', 'scheduled').eq('league_id', league_id).eq('season_id', season_id)
+        .eq('home_team_id', home_team_id).eq('away_team_id', away_team_id)
+        .eq('home_score', home_score).eq('away_score', away_score);
+      if (playoff_series_id == null) mutation.is('playoff_series_id', null);
+      else mutation.eq('playoff_series_id', playoff_series_id);
+      if (game_type == null) mutation.is('game_type', null);
+      else mutation.eq('game_type', game_type);
+    }
+
+    const { data, error } = await mutation
       .select(`
         *,
         home_team:teams!games_home_team_id_fkey(id, name, short_name, primary_color, logo_url),
         away_team:teams!games_away_team_id_fkey(id, name, short_name, primary_color, logo_url),
         season:seasons(id, name)
       `)
-      .single();
+      .maybeSingle();
 
     if (error) {
       return { success: false, error: sanitizeError(error, 'updateGame') };
     }
+    if (!data || (completing && data.status !== 'completed')) return { success: false, error: stale };
 
     // Log audit
     await logGameAudit(
@@ -978,7 +1014,7 @@ async function callLeagueSitesGameLifecycle(
       status?: string;
       error?: string;
     };
-    if (!response.ok || !data.success) {
+    if (!response.ok || data.success !== true) {
       return { success: false, error: data.error || 'The scoring service rejected the request' };
     }
     return { success: true, status: data.status };
@@ -1012,8 +1048,28 @@ async function adminGameLifecycle(
     return { success: false, error: 'Unauthorized' };
   }
 
-  const result = await callLeagueSitesGameLifecycle(gameId, action);
-  if (!result.success) {
+  // Use the same atomic submission finalizer as league-sites when there is no
+  // cross-site configuration. Never retry a rejected/ambiguous HTTP write.
+  // This is after league-admin authorization. The RPC itself requires a mutable
+  // submission; it cannot complete a manual game or bypass its ledger checks.
+  let result: { success: boolean; status?: string; error?: string };
+  if (action === 'finalize' && (!process.env.REVALIDATION_SECRET || !process.env.LEAGUE_SITES_URL)) {
+    // The generated client predates this migration. Keep the signature local.
+    const scoring = serviceClient as unknown as {
+      rpc(name: 'finalize_game_stats_atomic', args: { p_game_id: string; p_allow_unverified: true }):
+        PromiseLike<{ data: { game_id?: string; status?: string } | null; error: unknown }>;
+    };
+    const { data: receipt, error } = await scoring.rpc('finalize_game_stats_atomic', {
+      p_game_id: gameId, p_allow_unverified: true,
+    });
+    if (error || receipt?.game_id !== gameId || receipt.status !== 'completed') {
+      return { success: false, error: 'Could not confirm completion. Refresh the game and check its submission.' };
+    }
+    result = { success: true, status: receipt.status };
+  } else {
+    result = await callLeagueSitesGameLifecycle(gameId, action);
+  }
+  if (!result.success || result.status !== (action === 'finalize' ? 'completed' : 'in_progress')) {
     return { success: false, error: result.error || `Failed to ${action} game` };
   }
 
@@ -1023,14 +1079,14 @@ async function adminGameLifecycle(
     action === 'finalize' ? 'admin_finalize' : 'admin_reopen',
     auth.userId,
     null,
-    { status: result.status ?? null },
+    { status: result.status },
     action === 'finalize' ? 'Admin force-finalized a stuck game' : 'Admin reopened a game for editing',
   );
 
   revalidateGamePaths({ league_id: game.league_id, season_id: game.season_id, id: game.id });
   await revalidatePublicLeagueResultPaths(serviceClient, game as Game);
 
-  return { success: true, data: { status: result.status ?? 'completed' } };
+  return { success: true, data: { status: result.status } };
 }
 
 /**

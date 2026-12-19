@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -22,14 +22,17 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { Game } from '@/lib/actions/games';
-import type { GameEventForCorrection, RosterPlayer } from '@/lib/actions/stat-corrections';
+import type { EditableGame } from './game-edit-modal';
+import type { AddGameEventInput, GameEventForCorrection, GoalieAppearanceForCorrection, RosterPlayer, StatCorrectionBatchOperation } from '@/lib/actions/stat-corrections';
 import { SPARE_PLAYER_OPTION_ID, normalizeGoalParticipantIds } from '@/lib/games/stat-entry-players';
 import {
-  getGameEventsForCorrection,
-  deleteGameEvent,
   addGameEvent,
-  recalculateGameStats,
+  deleteGameEvent,
+  finalizeAdminGameStats,
+  correctGameEventsBatch,
+  getGameEventsForCorrection,
 } from '@/lib/actions/stat-corrections';
+import { getPendingOperationsForGame, removePendingOperation, togglePendingDelete } from './stat-correction-queue';
 import {
   Loader2,
   Trash2,
@@ -37,6 +40,7 @@ import {
   RefreshCw,
   AlertTriangle,
   ClipboardEdit,
+  Undo2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
@@ -45,29 +49,41 @@ interface StatCorrectionModalProps {
   game: Game;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSuccess?: () => void;
+  onSuccess?: (result: { status: 'completed'; homeScore: number; awayScore: number }) => void;
+  onEditScore?: (game: EditableGame) => void;
 }
 
 type EventTypeFilter = 'all' | 'goal' | 'penalty' | 'save';
+const MAX_PENDING_CORRECTIONS = 100;
+const DEFAULT_PENALTY_MINUTES: Record<string, string> = { minor: '2', major: '5', misconduct: '10' };
 
 export function StatCorrectionModal({
   game,
   open,
   onOpenChange,
   onSuccess,
+  onEditScore,
 }: StatCorrectionModalProps) {
   const t = useTranslations('statCorrection');
+  const loadGeneration = useRef(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [goalCaptureComplete, setGoalCaptureComplete] = useState(false);
+  const [storedScore, setStoredScore] = useState<{ home: number | null; away: number | null } | null>(null);
   const [events, setEvents] = useState<GameEventForCorrection[]>([]);
   const [rosters, setRosters] = useState<RosterPlayer[]>([]);
+  const [goalieCaptureStatus, setGoalieCaptureStatus] = useState<string | null>(null);
+  const [goalieAppearances, setGoalieAppearances] = useState<GoalieAppearanceForCorrection[]>([]);
   const [homeTeamId, setHomeTeamId] = useState('');
   const [awayTeamId, setAwayTeamId] = useState('');
   const [filterType, setFilterType] = useState<EventTypeFilter>('all');
   const [showDeleted, setShowDeleted] = useState(false);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [pendingOperations, setPendingOperations] = useState<StatCorrectionBatchOperation[]>([]);
+  const [pendingGameId, setPendingGameId] = useState(game.id);
+  const [pendingRequestId, setPendingRequestId] = useState<string | null>(null);
+  const [batchUnknown, setBatchUnknown] = useState(false);
   const [showAddEvent, setShowAddEvent] = useState(false);
-  const [recalculating, setRecalculating] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // Add event form state
   const [newEventType, setNewEventType] = useState<'goal' | 'penalty' | 'save'>('goal');
@@ -76,6 +92,7 @@ export function StatCorrectionModal({
   const [newPeriod, setNewPeriod] = useState('1');
   const [newAssist1, setNewAssist1] = useState('');
   const [newAssist2, setNewAssist2] = useState('');
+  const [newGoalieInNetId, setNewGoalieInNetId] = useState('');
   const [newPenaltyType, setNewPenaltyType] = useState('minor');
   const [newPenaltyMinutes, setNewPenaltyMinutes] = useState('2');
   const [newIsPowerPlay, setNewIsPowerPlay] = useState(false);
@@ -83,33 +100,86 @@ export function StatCorrectionModal({
   const [newIsEmptyNet, setNewIsEmptyNet] = useState(false);
 
   const loadEvents = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
-    const result = await getGameEventsForCorrection(game.id);
-    if (result.success) {
+    setLoadError(null);
+    setStoredScore(null);
+    setGoalCaptureComplete(false);
+    try {
+      const result = await getGameEventsForCorrection(game.id);
+      if (generation !== loadGeneration.current) return;
+      if (!result.success || result.data.status !== game.status) {
+        setLoadError(result.success ? 'Game status changed. Refresh the page.' : result.error);
+        return;
+      }
       setEvents(result.data.events);
       setRosters(result.data.rosters);
+      setGoalieCaptureStatus(result.data.goalieCaptureStatus);
+      setGoalieAppearances(result.data.goalieAppearances);
+      setNewGoalieInNetId('');
       setHomeTeamId(result.data.homeTeamId);
       setAwayTeamId(result.data.awayTeamId);
-    } else {
-      toast.error(result.error);
+      setStoredScore({ home: result.data.homeScore, away: result.data.awayScore });
+    } catch {
+      if (generation === loadGeneration.current) setLoadError('Failed to load game events');
+    } finally {
+      if (generation === loadGeneration.current) setLoading(false);
     }
-    setLoading(false);
-  }, [game.id]);
+  }, [game.id, game.status]);
 
   useEffect(() => {
-    if (open) {
-      loadEvents(); // eslint-disable-line -- data-fetching when modal opens
-      setHasChanges(false);
-    }
+    if (open) void loadEvents();
+    return () => { loadGeneration.current += 1; };
   }, [open, loadEvents]);
 
+  const pendingOperationsForGame = getPendingOperationsForGame(pendingGameId, game.id, pendingOperations);
+  const replacePendingOperations = (operations: StatCorrectionBatchOperation[]) => {
+    if (batchUnknown || saving) return;
+    setPendingOperations(operations);
+    setPendingGameId(game.id);
+    setPendingRequestId(operations.length > 0 ? globalThis.crypto.randomUUID() : null);
+  };
+  const pendingDeleteIds = new Set(
+    pendingOperationsForGame.flatMap((operation) => operation.operation === 'delete' ? [operation.eventId] : []),
+  );
+  const hasChanges = pendingOperationsForGame.length > 0;
   const activeEvents = events.filter((e) => !e.deleted_at);
+  const goalLedger = activeEvents.reduce<{ home: number; away: number }>(
+    (score, event) => {
+      if (event.event_type === 'goal' && event.team_type === 'home' && event.team_id === homeTeamId) score.home += 1;
+      if (event.event_type === 'goal' && event.team_type === 'away' && event.team_id === awayTeamId) score.away += 1;
+      return score;
+    },
+    { home: 0, away: 0 },
+  );
+  const goalLedgerMatchesScore = storedScore !== null
+    && goalLedger.home === storedScore.home
+    && goalLedger.away === storedScore.away;
+  const isInProgress = game.status === 'in_progress';
+  const missingScore = storedScore?.home == null || storedScore?.away == null;
+  const canConfirm = goalLedgerMatchesScore && !loading && !loadError && !saving && !showAddEvent;
   const filteredEvents = (showDeleted ? events : activeEvents).filter(
-    (e) => filterType === 'all' || e.event_type === filterType
+    (e) => (!isInProgress || e.event_type === 'goal' || e.event_type === 'penalty')
+      && (filterType === 'all' || e.event_type === filterType)
   );
 
   const teamIdForType = newTeamType === 'home' ? homeTeamId : awayTeamId;
   const teamRoster = rosters.filter((r) => r.team_id === teamIdForType);
+  const defendingTeamType = newTeamType === 'home' ? 'away' : 'home';
+  const defendingTeamId = defendingTeamType === 'home' ? homeTeamId : awayTeamId;
+  const availableGoalieAppearances = goalieAppearances.filter((appearance) => (
+    appearance.teamType === defendingTeamType && appearance.teamId === defendingTeamId
+  ));
+  const selectedGoalieAppearance = availableGoalieAppearances.find(
+    (appearance) => appearance.playerId === newGoalieInNetId,
+  );
+  const goalieAttributionRequired = game.status === 'completed'
+    && goalieCaptureStatus === 'complete'
+    && newEventType === 'goal'
+    && !newIsEmptyNet;
+  const shouldShowGoalieSelector = newEventType === 'goal'
+    && !newIsEmptyNet
+    && (goalieAttributionRequired || goalieAppearances.length > 0);
 
   const formatPlayerOptionLabel = (player: Pick<RosterPlayer, 'jersey_number' | 'full_name'>) => (
     player.jersey_number > 0 ? `#${player.jersey_number} ${player.full_name}` : player.full_name
@@ -172,22 +242,62 @@ export function StatCorrectionModal({
     );
   };
 
-  const handleDeleteEvent = async (eventId: string) => {
-    setActionLoading(eventId);
-    const result = await deleteGameEvent(eventId, 'Admin stat correction');
-    if (result.success) {
-      toast.success(t('eventDeleted'));
-      setHasChanges(true);
+  const saveLiveEvent = async (change: { eventId: string; eventType: string } | { event: AddGameEventInput }) => {
+    setSaving(true);
+    setGoalCaptureComplete(false);
+    try {
+      const deleting = 'eventId' in change;
+      const penalty = (deleting ? change.eventType : change.event.eventType) === 'penalty';
+      const result = deleting
+        ? await deleteGameEvent(change.eventId, 'Admin stat correction')
+        : await addGameEvent(change.event);
+      if (result.success) {
+        toast.success(t(penalty
+          ? deleting ? 'penaltyDeleted' : 'penaltySaved'
+          : deleting ? 'goalDeleted' : 'goalSaved'));
+      } else {
+        toast.error(result.error);
+      }
+    } catch {
+      toast.error(t('saveUnknown'));
+    } finally {
+      // A single write may have committed before its response was lost.
+      setShowAddEvent(false);
+      resetAddForm();
       await loadEvents();
-    } else {
-      toast.error(result.error);
+      setSaving(false);
     }
-    setActionLoading(null);
   };
 
-  const handleAddEvent = async () => {
+  const handleDeleteEvent = ({ id: eventId, event_type: eventType }: GameEventForCorrection) => {
+    if (isInProgress) {
+      void saveLiveEvent({ eventId, eventType });
+    } else {
+      replacePendingOperations(togglePendingDelete(pendingOperationsForGame, eventId));
+    }
+  };
+
+  const handleAddEvent = () => {
     if (!newPlayerId) {
       toast.error(t('selectPlayer'));
+      return;
+    }
+
+    const penaltyMinutes = Number(newPenaltyMinutes);
+    if (newEventType === 'penalty' && (
+      !Number.isInteger(penaltyMinutes) || penaltyMinutes < 1 || penaltyMinutes > 25
+    )) {
+      toast.error(t('invalidPenaltyMinutes'));
+      return;
+    }
+
+    if (goalieAttributionRequired && !selectedGoalieAppearance) {
+      toast.error(t('selectGoalie'));
+      return;
+    }
+
+    if (pendingOperationsForGame.length >= MAX_PENDING_CORRECTIONS) {
+      toast.error(t('correctionLimitReached'));
       return;
     }
 
@@ -204,9 +314,7 @@ export function StatCorrectionModal({
       return;
     }
 
-    setActionLoading('add');
-    const result = await addGameEvent({
-      gameId: game.id,
+    const event: Omit<AddGameEventInput, 'gameId'> = {
       eventType: newEventType,
       period: parseInt(newPeriod),
       teamId: teamIdForType,
@@ -214,48 +322,70 @@ export function StatCorrectionModal({
       playerId: normalizedParticipants.playerId,
       assist1PlayerId: normalizedParticipants.assist1PlayerId,
       assist2PlayerId: normalizedParticipants.assist2PlayerId,
+      goalieInNetId: newEventType === 'goal' && !newIsEmptyNet
+        ? selectedGoalieAppearance?.playerId
+        : undefined,
       penaltyType: newEventType === 'penalty' ? newPenaltyType : undefined,
-      penaltyMinutes: newEventType === 'penalty' ? parseInt(newPenaltyMinutes) : undefined,
+      penaltyMinutes: newEventType === 'penalty' ? penaltyMinutes : undefined,
       isPowerPlay: newEventType === 'goal' ? newIsPowerPlay : undefined,
       isShortHanded: newEventType === 'goal' ? newIsShortHanded : undefined,
       isEmptyNet: newEventType === 'goal' ? newIsEmptyNet : undefined,
-      reason: 'Admin stat correction',
-    });
-
-    if (result.success) {
-      toast.success(t('eventAdded'));
-      setHasChanges(true);
-      setShowAddEvent(false);
-      resetAddForm();
-      await loadEvents();
-    } else {
-      toast.error(result.error);
+    };
+    if (isInProgress) {
+      void saveLiveEvent({ event: { ...event, gameId: game.id } });
+      return;
     }
-    setActionLoading(null);
+    replacePendingOperations([...pendingOperationsForGame, { operation: 'add', event }]);
+    toast.success(t('eventAdded'));
+    setShowAddEvent(false);
+    resetAddForm();
   };
 
-  const handleRecalculate = async () => {
-    setRecalculating(true);
-    const result = await recalculateGameStats(game.id);
-    if (result.success) {
-      toast.success(
-        t('recalculated', {
-          home: result.data.homeScore,
-          away: result.data.awayScore,
-        })
-      );
-      setHasChanges(false);
-      onSuccess?.();
-    } else {
-      toast.error(result.error);
+  const handleFinish = async () => {
+    if (loading || (loadError && !batchUnknown) || saving || showAddEvent) return;
+    if (isInProgress && (!canConfirm || !goalCaptureComplete)) return;
+    if (!isInProgress && (game.status !== 'completed' || !hasChanges || !pendingRequestId)) return;
+    setSaving(true);
+    try {
+      const result = isInProgress
+        ? await finalizeAdminGameStats(game.id, goalCaptureComplete)
+        : await correctGameEventsBatch(game.id, pendingRequestId!, pendingOperationsForGame, 'Admin stat correction');
+      if (!isInProgress && (result?.success === false
+        ? result.code === 'unknown' || !result.error
+        : result?.success !== true || !Number.isSafeInteger(result.data?.homeScore)
+          || !Number.isSafeInteger(result.data?.awayScore) || result.data.homeScore < 0 || result.data.awayScore < 0)) {
+        setBatchUnknown(true);
+        return;
+      }
+      if (!result.success) {
+        // Only a rejection after the RPC's receipt lookup rules out an earlier commit.
+        // A failed preflight must leave an uncertain request frozen for exact retry.
+        if (!isInProgress && result.code === 'playoff_winner') setBatchUnknown(false);
+        toast.error(result.code === 'playoff_winner' ? t('playoffWinner') : result.error);
+        return;
+      }
+      setBatchUnknown(false);
+      setPendingOperations([]);
+      setPendingRequestId(null);
+      toast.success(t(isInProgress ? 'gameCompleted' : 'recalculated', {
+        home: result.data.homeScore,
+        away: result.data.awayScore,
+      }));
+      onSuccess?.({ status: 'completed', ...result.data });
+      onOpenChange(false);
+    } catch {
+      if (isInProgress) toast.error(t('saveUnknown'));
+      else setBatchUnknown(true);
+    } finally {
+      setSaving(false);
     }
-    setRecalculating(false);
   };
 
   const resetAddForm = () => {
     setNewPlayerId('');
     setNewAssist1('');
     setNewAssist2('');
+    setNewGoalieInNetId('');
     setNewPenaltyType('minor');
     setNewPenaltyMinutes('2');
     setNewIsPowerPlay(false);
@@ -266,6 +396,10 @@ export function StatCorrectionModal({
   const formatEventPlayerLabel = (playerName: string, playerNumber: number | null) => (
     playerNumber != null && playerNumber > 0 ? `#${playerNumber} ${playerName}` : playerName
   );
+
+  const deleteLabel = (event: GameEventForCorrection) => isInProgress
+    ? t(event.event_type === 'penalty' ? 'deletePenalty' : 'deleteGoal')
+    : t(pendingDeleteIds.has(event.id) ? 'undoCorrection' : 'stageDelete');
 
   const formatEventLabel = (event: GameEventForCorrection) => {
     const parts: string[] = [];
@@ -308,15 +442,15 @@ export function StatCorrectionModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next); }}>
       <DialogContent className="bg-neutral-800 border-white/10 max-w-2xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-white">
             <ClipboardEdit className="w-5 h-5 text-rink-500" />
-            {t('title')}
+            {t(isInProgress ? 'enterGoals' : 'title')}
           </DialogTitle>
           <DialogDescription className="text-neutral-400">
-            {t('description')}
+            {t(isInProgress ? 'goalEntryDescription' : 'description')}
           </DialogDescription>
         </DialogHeader>
 
@@ -347,6 +481,8 @@ export function StatCorrectionModal({
           <div className="flex items-center justify-center py-12">
             <Loader2 className="w-6 h-6 animate-spin text-rink-500" />
           </div>
+        ) : loadError ? (
+          <p role="alert" className="text-sm text-amber-300">{loadError}</p>
         ) : (
           <div className="space-y-4">
             {/* Filters & Actions Bar */}
@@ -362,7 +498,7 @@ export function StatCorrectionModal({
                   <SelectItem value="all">{t('filterAll')}</SelectItem>
                   <SelectItem value="goal">{t('filterGoals')}</SelectItem>
                   <SelectItem value="penalty">{t('filterPenalties')}</SelectItem>
-                  <SelectItem value="save">{t('filterSaves')}</SelectItem>
+                  {!isInProgress && <SelectItem value="save">{t('filterSaves')}</SelectItem>}
                 </SelectContent>
               </Select>
 
@@ -381,7 +517,11 @@ export function StatCorrectionModal({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setShowAddEvent(!showAddEvent)}
+                disabled={saving || batchUnknown}
+                onClick={() => {
+                  setShowAddEvent(!showAddEvent);
+                  setGoalCaptureComplete(false);
+                }}
                 className="gap-1.5 border-green-500/30 text-green-400 hover:bg-green-500/10 text-sm"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -406,6 +546,7 @@ export function StatCorrectionModal({
                         }
                         setNewAssist1('');
                         setNewAssist2('');
+                        setNewGoalieInNetId('');
                       }
                     }}>
                       <SelectTrigger className="bg-neutral-800 border-white/10 text-white text-sm">
@@ -414,7 +555,7 @@ export function StatCorrectionModal({
                       <SelectContent className="bg-neutral-800 border-white/10">
                         <SelectItem value="goal">{t('goal')}</SelectItem>
                         <SelectItem value="penalty">{t('penalty')}</SelectItem>
-                        <SelectItem value="save">{t('save')}</SelectItem>
+                        {!isInProgress && <SelectItem value="save">{t('save')}</SelectItem>}
                       </SelectContent>
                     </Select>
                   </div>
@@ -426,6 +567,7 @@ export function StatCorrectionModal({
                       setNewPlayerId('');
                       setNewAssist1('');
                       setNewAssist2('');
+                      setNewGoalieInNetId('');
                     }}>
                       <SelectTrigger className="bg-neutral-800 border-white/10 text-white text-sm">
                         <SelectValue />
@@ -502,6 +644,23 @@ export function StatCorrectionModal({
                         </Select>
                       </div>
                     </div>
+                    {shouldShowGoalieSelector && (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs text-neutral-400">{t('goalieInNet')}</Label>
+                        <Select value={newGoalieInNetId} onValueChange={setNewGoalieInNetId}>
+                          <SelectTrigger className="bg-neutral-800 border-white/10 text-white text-sm">
+                            <SelectValue placeholder={t('selectGoalie')} />
+                          </SelectTrigger>
+                          <SelectContent className="bg-neutral-800 border-white/10 max-h-48">
+                            {availableGoalieAppearances.map((appearance) => (
+                              <SelectItem key={appearance.playerId} value={appearance.playerId}>
+                                {appearance.fullName}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-4">
                       <label className="flex items-center gap-2 text-sm text-neutral-300 cursor-pointer">
                         <input
@@ -545,7 +704,10 @@ export function StatCorrectionModal({
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1.5">
                       <Label className="text-xs text-neutral-400">{t('penaltyType')}</Label>
-                      <Select value={newPenaltyType} onValueChange={setNewPenaltyType}>
+                      <Select value={newPenaltyType} onValueChange={(type) => {
+                        setNewPenaltyType(type);
+                        setNewPenaltyMinutes(DEFAULT_PENALTY_MINUTES[type] ?? '');
+                      }}>
                         <SelectTrigger className="bg-neutral-800 border-white/10 text-white text-sm">
                           <SelectValue />
                         </SelectTrigger>
@@ -562,7 +724,8 @@ export function StatCorrectionModal({
                       <Label className="text-xs text-neutral-400">{t('minutes')}</Label>
                       <Input
                         type="number"
-                        min="0"
+                        min="1"
+                        step="1"
                         max="25"
                         value={newPenaltyMinutes}
                         onChange={(e) => setNewPenaltyMinutes(e.target.value)}
@@ -587,13 +750,57 @@ export function StatCorrectionModal({
                   <Button
                     size="sm"
                     onClick={handleAddEvent}
-                    disabled={actionLoading === 'add' || !newPlayerId}
+                    disabled={saving || pendingOperationsForGame.length >= MAX_PENDING_CORRECTIONS || !newPlayerId || (goalieAttributionRequired && !selectedGoalieAppearance)}
                     className="bg-green-600 hover:bg-green-700 text-white text-sm"
                   >
-                    {actionLoading === 'add' && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
                     {t('addEvent')}
                   </Button>
                 </div>
+              </div>
+            )}
+
+            {pendingOperationsForGame.length > 0 && (
+              <div className="p-3 rounded-lg bg-rink-500/10 border border-rink-500/20 space-y-2">
+                <h4 className="text-sm font-medium text-white">
+                  {t('pendingCorrections', { count: pendingOperationsForGame.length })}
+                </h4>
+                <ul className="space-y-1 text-sm text-neutral-300">
+                  {pendingOperationsForGame.map((operation, index) => {
+                    const description = operation.operation === 'delete'
+                      ? t('pendingDelete', {
+                          event: events.find((event) => event.id === operation.eventId)
+                            ? formatEventLabel(events.find((event) => event.id === operation.eventId)!)
+                            : operation.eventId,
+                        })
+                      : t('pendingAdd', {
+                          eventType: t(operation.event.eventType),
+                          playerName: operation.event.playerId
+                            ? rosters.find((player) => player.id === operation.event.playerId)?.full_name || t('unknownPlayer')
+                            : t('spare'),
+                          team: teamTypeLabel(operation.event.teamType),
+                        });
+
+                    return (
+                      <li key={`pending-${index}`} className="flex items-center justify-between gap-2">
+                        <span>{description}</span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => replacePendingOperations(removePendingOperation(
+                            pendingOperationsForGame,
+                            index,
+                          ))}
+                          disabled={saving || batchUnknown}
+                          title={t('undoCorrection')}
+                          aria-label={t('undoCorrection')}
+                          className="text-neutral-400 hover:text-white h-8 w-8 p-0 shrink-0"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             )}
 
@@ -606,8 +813,8 @@ export function StatCorrectionModal({
                   <div
                     key={event.id}
                     className={`flex items-center gap-3 p-2.5 rounded-lg border transition-colors ${
-                      event.deleted_at
-                        ? 'bg-red-500/5 border-red-500/10 opacity-50'
+                      event.deleted_at || pendingDeleteIds.has(event.id)
+                        ? 'bg-red-500/5 border-red-500/10 opacity-60'
                         : 'bg-neutral-900/50 border-white/[0.06] hover:border-white/10'
                     }`}
                   >
@@ -617,7 +824,7 @@ export function StatCorrectionModal({
                         event.event_type
                       )}`}
                     >
-                      {event.event_type}
+                      {event.event_type === 'penalty' ? t('penalty') : event.event_type}
                     </span>
 
                     {/* Team indicator */}
@@ -633,26 +840,29 @@ export function StatCorrectionModal({
 
                     {/* Event details */}
                     <div className="flex-1 min-w-0">
-                      <p className={`text-sm font-medium truncate ${event.deleted_at ? 'line-through text-neutral-500' : 'text-white'}`}>
+                      <p className={`text-sm font-medium truncate ${event.deleted_at || pendingDeleteIds.has(event.id) ? 'line-through text-neutral-500' : 'text-white'}`}>
                         {formatEventLabel(event)}
                       </p>
                       <p className="text-xs text-neutral-500">
                         {teamTypeLabel(event.team_type)}
                         {event.deleted_at && ` - ${t('deleted')}`}
+                        {!event.deleted_at && pendingDeleteIds.has(event.id) && ` - ${t('pendingDeletion')}`}
                       </p>
                     </div>
 
-                    {/* Delete button */}
+                    {/* Stage or undo the event deletion */}
                     {!event.deleted_at && (
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => handleDeleteEvent(event.id)}
-                        disabled={actionLoading === event.id}
+                        onClick={() => handleDeleteEvent(event)}
+                        disabled={saving || batchUnknown || (pendingOperationsForGame.length >= MAX_PENDING_CORRECTIONS && !pendingDeleteIds.has(event.id))}
+                        title={deleteLabel(event)}
+                        aria-label={deleteLabel(event)}
                         className="text-red-400 hover:text-red-300 hover:bg-red-500/10 h-8 w-8 p-0 shrink-0"
                       >
-                        {actionLoading === event.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        {pendingDeleteIds.has(event.id) ? (
+                          <Undo2 className="w-3.5 h-3.5" />
                         ) : (
                           <Trash2 className="w-3.5 h-3.5" />
                         )}
@@ -663,8 +873,51 @@ export function StatCorrectionModal({
               )}
             </div>
 
-            {/* Recalculate Warning */}
-            {hasChanges && (
+            {isInProgress && (
+              <div className="space-y-3 rounded-lg border border-rink-500/20 bg-rink-500/5 p-3">
+                <h4 className="text-sm font-semibold text-white">{t('goalCaptureTitle')}</h4>
+                <div className="grid grid-cols-2 gap-2 text-sm">
+                  <p className="text-neutral-300">
+                    {t('storedScore', {
+                      home: storedScore?.home ?? '—',
+                      away: storedScore?.away ?? '—',
+                    })}
+                  </p>
+                  <p className="text-neutral-300">
+                    {t('goalLedgerScore', { home: goalLedger.home, away: goalLedger.away })}
+                  </p>
+                </div>
+                {!goalLedgerMatchesScore && (
+                  <p role="alert" className="text-sm text-amber-300">
+                    {t(missingScore ? 'missingScore' : 'goalLedgerMismatch')}
+                  </p>
+                )}
+                {!goalLedgerMatchesScore && storedScore && onEditScore && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={() => onEditScore({ ...game, home_score: storedScore.home, away_score: storedScore.away })}
+                  >
+                    {t('editScore')}
+                  </Button>
+                )}
+                <label className="flex items-start gap-2 text-sm text-neutral-200">
+                  <input
+                    id="goal-capture-complete"
+                    type="checkbox"
+                    disabled={!canConfirm}
+                    checked={goalCaptureComplete}
+                    onChange={(event) => setGoalCaptureComplete(event.target.checked)}
+                    className="mt-1 rounded border-white/20 bg-neutral-900"
+                  />
+                  <span>{t('confirmGoalCapture')}</span>
+                </label>
+              </div>
+            )}
+
+            {/* Pending batch */}
+            {hasChanges && !batchUnknown && (
               <div className="flex items-start gap-2 p-3 rounded-lg bg-orange-500/10 border border-orange-500/20">
                 <AlertTriangle className="w-4 h-4 text-orange-500 mt-0.5 shrink-0" />
                 <p className="text-sm text-orange-300">{t('recalcWarning')}</p>
@@ -673,25 +926,31 @@ export function StatCorrectionModal({
           </div>
         )}
 
+        {batchUnknown && (
+          <p role="alert" className="text-sm text-amber-300">{t('batchUnknown')}</p>
+        )}
         <DialogFooter className="gap-2 pt-2">
           <Button
             variant="outline"
+            disabled={saving}
             onClick={() => onOpenChange(false)}
             className="border-neutral-600 text-neutral-300 hover:bg-neutral-700"
           >
             {t('close')}
           </Button>
           <Button
-            onClick={handleRecalculate}
-            disabled={recalculating || loading}
+            onClick={handleFinish}
+            disabled={saving || loading || (!!loadError && !batchUnknown) || showAddEvent || (isInProgress
+              ? !canConfirm || !goalCaptureComplete
+              : !hasChanges)}
             className="bg-gradient-to-r from-rink-500 to-arena-500 text-black hover:shadow-lg hover:shadow-rink-500/20 gap-2"
           >
-            {recalculating ? (
+            {saving ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <RefreshCw className="w-4 h-4" />
             )}
-            {t('recalculate')}
+            {t(isInProgress ? 'completeGameFromGoals' : batchUnknown ? 'retryBatch' : 'applyCorrections')}
           </Button>
         </DialogFooter>
       </DialogContent>

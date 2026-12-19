@@ -4,12 +4,14 @@ import { useState, useCallback, useTransition, useMemo } from 'react';
 import { useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import type { Game, GameFilters as GameFiltersType } from '@/lib/actions/games';
-import { adminFinalizeStuckGame, getGames, updateGame } from '@/lib/actions/games';
+import { getGames, updateGame } from '@/lib/actions/games';
+import { StatCorrectionModal } from './stat-correction-modal';
+import { startGameCompletion } from './game-completion';
 import { regenerateGameRecap } from '@/lib/actions/ai-articles';
 import { GameCardCompact } from './game-card';
 import { GameFilters } from './game-filters';
 import { BulkActionsBar } from './bulk-actions-bar';
-import { GameEditModal } from './game-edit-modal';
+import { GameEditModal, type EditableGame } from './game-edit-modal';
 import { CancelGameModal } from './cancel-game-modal';
 import { AssignScorekeeperModal } from './assign-scorekeeper-modal';
 import { Loader2, RefreshCw, Calendar } from 'lucide-react';
@@ -31,6 +33,7 @@ export function GamesListClient({
 }: GamesListClientProps) {
   const router = useRouter();
   const t = useTranslations('schedule');
+  const stats = useTranslations('statCorrection');
   const [isPending, startTransition] = useTransition();
 
   const [games, setGames] = useState<Game[]>(initialGames);
@@ -38,7 +41,10 @@ export function GamesListClient({
   const [seasons] = useState(initialSeasons);
   const [filters, setFilters] = useState<GameFiltersType>({});
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [editGame, setEditGame] = useState<Game | null>(null);
+  const [statGameId, setStatGameId] = useState<string | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const statGame = games.find((game) => game.id === statGameId);
+  const [editGame, setEditGame] = useState<EditableGame | null>(null);
   const [cancelGame, setCancelGame] = useState<Game | null>(null);
   const [assignScorekeeperGame, setAssignScorekeeperGame] = useState<Game | null>(null);
   const [activeGameAction, setActiveGameAction] = useState<string | null>(null);
@@ -115,30 +121,58 @@ export function GamesListClient({
     refreshGames();
   }, [refreshGames]);
 
-  const handleCompleteGame = useCallback((game: Game) => {
-    if (!window.confirm(t('completeGameConfirm'))) {
+  const openStats = useCallback((game: Game) => {
+    setStatGameId(game.id);
+    setStatsOpen(true);
+  }, []);
+
+  const handleEditStats = useCallback((game: Game) => {
+    if (game.status !== 'scheduled') {
+      openStats(game);
       return;
     }
-
-    const actionKey = `${game.id}:complete`;
-    setActiveGameAction(actionKey);
+    if (!window.confirm(stats('startForStats'))) return;
+    setActiveGameAction(`${game.id}:stats`);
     startTransition(async () => {
       try {
-        const result = game.status === 'scheduled'
-          ? await updateGame(game.id, { status: 'completed' })
-          : await adminFinalizeStuckGame(game.id);
-        if (!result.success) {
-          toast.error(result.error || t('completeGameFailed'));
+        const result = await updateGame(game.id, { status: 'in_progress' });
+        if (!result.success || result.data.id !== game.id || result.data.status !== 'in_progress') {
+          toast.error(result.success ? stats('startFailed') : result.error);
           return;
         }
-        toast.success(t('completeGameSuccess'));
-        refreshGames();
+        setGames((current) => current.map((item) => item.id === game.id ? result.data : item));
+        openStats(result.data);
         router.refresh();
+      } catch {
+        toast.error(stats('startFailed'));
       } finally {
         setActiveGameAction(null);
       }
     });
-  }, [refreshGames, router, t]);
+  }, [openStats, router, stats]);
+
+  const handleCompleteGame = useCallback((game: Game) => {
+    setActiveGameAction(`${game.id}:complete`);
+    startTransition(async () => {
+      try {
+        const result = await startGameCompletion(game, t('completeGameConfirm'));
+        if (result.action === 'goals') {
+          openStats(game);
+        } else if (result.action === 'edit') {
+          toast.error(stats('missingScore'));
+          setEditGame(result.game);
+        } else if (result.action === 'error') {
+          toast.error(result.error || t('completeGameFailed'));
+        } else if (result.action === 'completed') {
+          toast.success(t('completeGameSuccess'));
+          refreshGames();
+          router.refresh();
+        }
+      } finally {
+        setActiveGameAction(null);
+      }
+    });
+  }, [openStats, refreshGames, router, stats, t]);
 
   const handleGenerateGameRecap = useCallback((game: Game) => {
     if (!window.confirm(t('generateGameRecapConfirm'))) {
@@ -269,8 +303,9 @@ export function GamesListClient({
                     onCancel={() => setCancelGame(game)}
                     onAssignScorekeeper={() => setAssignScorekeeperGame(game)}
                     onComplete={() => handleCompleteGame(game)}
+                    onEditStats={() => handleEditStats(game)}
                     onGenerateRecap={() => handleGenerateGameRecap(game)}
-                    isCompleting={activeGameAction === `${game.id}:complete`}
+                    isCompleting={activeGameAction === `${game.id}:complete` || activeGameAction === `${game.id}:stats`}
                     isGeneratingRecap={activeGameAction === `${game.id}:recap`}
                     onClick={() => router.push(`/dashboard/leagues/${leagueId}/games/${game.id}`)}
                   />
@@ -288,6 +323,26 @@ export function GamesListClient({
         onClearSelection={handleClearSelection}
         onSuccess={handleBulkSuccess}
       />
+
+      {statGame && (
+        <StatCorrectionModal
+          key={statGame.id}
+          game={statGame}
+          open={statsOpen}
+          onOpenChange={setStatsOpen}
+          onEditScore={(freshGame) => {
+            setStatsOpen(false);
+            setEditGame(freshGame);
+          }}
+          onSuccess={({ status, homeScore, awayScore }) => {
+            setGames((current) => current.map((game) => game.id === statGame.id
+              ? { ...game, status, home_score: homeScore, away_score: awayScore }
+              : game));
+            setStatsOpen(false);
+            router.refresh();
+          }}
+        />
+      )}
 
       {/* Edit Modal */}
       {editGame && (

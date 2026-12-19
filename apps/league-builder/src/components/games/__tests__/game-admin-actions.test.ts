@@ -5,16 +5,23 @@ import { getGameAdminActionAvailability } from '../game-admin-actions';
 const leagueBuilderRoot = path.resolve(__dirname, '../../../..');
 
 describe('getGameAdminActionAvailability', () => {
+  it('allows goal-entry tools for in-progress games as well as completed games', () => {
+    expect(getGameAdminActionAvailability('in_progress')).toEqual(expect.objectContaining({ canEditStats: true }));
+    expect(getGameAdminActionAvailability('completed')).toEqual(expect.objectContaining({ canEditStats: true }));
+    expect(getGameAdminActionAvailability('scheduled')).toEqual(expect.objectContaining({ canEditStats: false }));
+  });
+
   it.each([
-    ['scheduled', true, false],
-    ['in_progress', true, false],
-    ['pending_verification', true, false],
-    ['completed', false, true],
-    ['cancelled', false, false],
-    ['postponed', false, false],
-  ] as const)('returns game admin actions for %s games', (status, canCompleteGame, canGenerateGameRecap) => {
+    ['scheduled', true, false, false],
+    ['in_progress', true, true, false],
+    ['pending_verification', true, false, false],
+    ['completed', false, true, true],
+    ['cancelled', false, false, false],
+    ['postponed', false, false, false],
+  ] as const)('returns game admin actions for %s games', (status, canCompleteGame, canEditStats, canGenerateGameRecap) => {
     expect(getGameAdminActionAvailability(status)).toEqual({
       canCompleteGame,
+      canEditStats,
       canGenerateGameRecap,
     });
   });

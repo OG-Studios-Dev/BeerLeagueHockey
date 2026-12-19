@@ -467,11 +467,20 @@ export function SchedulePageClient({
 
       {/* Game Detail Sheet */}
       <GameDetailSheet
+        leagueId={leagueId}
+        seasonId={seasonId}
         open={showGameDetail}
         onOpenChange={setShowGameDetail}
-        game={selectedGame}
+        game={selectedGame?.id ? games.find(g => g.id === selectedGame.id) ?? null : selectedGame}
         teams={teams}
-        onGameUpdated={() => router.refresh()}
+        onGameUpdated={(updated) => {
+          if (updated) {
+            setGames(current => current.map(g => g.id === updated.id ? {
+              ...g, status: updated.status, homeScore: updated.home_score, awayScore: updated.away_score,
+            } : g));
+          }
+          router.refresh();
+        }}
       />
 
       {/* Import Schedule Modal */}

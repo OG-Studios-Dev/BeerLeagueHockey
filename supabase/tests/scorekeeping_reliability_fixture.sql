@@ -82,6 +82,7 @@ create table public.games (
   current_period integer default 0,
   period_length_minutes integer default 20,
   game_started_at timestamptz,
+  game_type text,
   playoff_series_id uuid,
   updated_at timestamptz not null default now()
 );
@@ -294,12 +295,26 @@ begin
 end
 $$;
 
+-- The isolated runner has no external catalog export. Exercise the same
+-- SECURITY DEFINER signatures and legacy write route using the fixture's
+-- deliberately broken rollup above. Keep captured-body runs available.
+\if :{?local_legacy_fixture}
+create function public.recalculate_game_stats_from_events(p_game_id uuid)
+returns void language sql security definer set search_path = pg_catalog as $$
+  select public.rollup_game_stats(p_game_id);
+$$;
+create function public.recalculate_all_season_stats(p_season_id uuid)
+returns void language sql security definer set search_path = pg_catalog as $$
+  select public.recalculate_game_stats_from_events(id) from public.games where season_id=p_season_id;
+$$;
+\else
 -- Install the captured production legacy gateway bodies before the migration.
 -- Their unsafe historical ACLs are intentional fixture state: the migration
 -- must close each direct and indirect SECURITY DEFINER route.
 \ir ../../../../artifacts/blh-stats-reliability-20260912/db-before/rollup_game_stats.sql
 \ir ../../../../artifacts/blh-stats-reliability-20260912/db-before/recalculate_game_stats_from_events.sql
 \ir ../../../../artifacts/blh-stats-reliability-20260912/db-before/recalculate_all_season_stats.sql
+\endif
 grant execute on function public.rollup_game_stats(uuid) to public, anon, authenticated, service_role;
 grant execute on function public.recalculate_game_stats_from_events(uuid) to public, anon, authenticated, service_role;
 grant execute on function public.recalculate_all_season_stats(uuid) to public, anon, authenticated, service_role;

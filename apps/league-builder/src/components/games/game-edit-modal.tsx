@@ -19,8 +19,14 @@ import { format } from 'date-fns';
 import { Calendar, MapPin, Edit, AlertTriangle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
+// The database can return a blank or partially recorded score.
+export type EditableGame = Omit<Game, 'home_score' | 'away_score'> & {
+  home_score: number | null;
+  away_score: number | null;
+};
+
 interface GameEditModalProps {
-  game: Game;
+  game: EditableGame;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: (game: Game) => void;
@@ -73,10 +79,9 @@ export function GameEditModal({
           toast.error(`Enter both scores as whole numbers between 0 and ${MAX_SCORE_VALUE}`);
           return;
         }
-        scoreUpdates = {
-          home_score: parsedHomeScore,
-          away_score: parsedAwayScore,
-        };
+        if (parsedHomeScore !== game.home_score || parsedAwayScore !== game.away_score) {
+          scoreUpdates = { home_score: parsedHomeScore, away_score: parsedAwayScore };
+        }
       }
 
       // If date changed, use reschedule action
@@ -92,12 +97,8 @@ export function GameEditModal({
           return;
         }
 
-        // If scores also changed, update them separately
-        if (
-          scoreUpdates &&
-          (scoreUpdates.home_score !== game.home_score ||
-            scoreUpdates.away_score !== game.away_score)
-        ) {
+        let updatedGame = result.data;
+        if (scoreUpdates) {
           const scoreResult = await updateGame(game.id, scoreUpdates);
 
           if (!scoreResult.success) {
@@ -106,10 +107,11 @@ export function GameEditModal({
             onOpenChange(false);
             return;
           }
+          updatedGame = scoreResult.data;
         }
 
         toast.success('Game rescheduled successfully');
-        onSuccess?.(result.data);
+        onSuccess?.(updatedGame);
       } else {
         // Regular update
         const result = await updateGame(game.id, {
