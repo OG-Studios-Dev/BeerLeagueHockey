@@ -6,6 +6,11 @@ const migrationUrl = new URL('../migrations/20261217000000_batch_stat_correction
 const sql = await readFile(migrationUrl, 'utf8');
 const functionBody = sql.split('$function$')[1] ?? '';
 
+test('private correction receipts have default-deny RLS and no direct API grants', () => {
+  assert.match(sql, /alter table public\.stat_correction_batch_receipts enable row level security;/i);
+  assert.match(sql, /revoke all on table public\.stat_correction_batch_receipts\s+from public, anon, authenticated, service_role;/i);
+});
+
 test('batch correction SECURITY DEFINER uses only the trusted catalog search path', () => {
   assert.match(sql, /set\s+search_path\s*=\s*pg_catalog\b/i);
 

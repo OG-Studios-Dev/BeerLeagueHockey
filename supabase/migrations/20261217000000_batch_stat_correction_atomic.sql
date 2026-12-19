@@ -12,6 +12,7 @@ create table public.stat_correction_batch_receipts (
   response jsonb not null,
   created_at timestamptz not null default clock_timestamp()
 );
+alter table public.stat_correction_batch_receipts enable row level security;
 revoke all on table public.stat_correction_batch_receipts
   from public, anon, authenticated, service_role;
 
