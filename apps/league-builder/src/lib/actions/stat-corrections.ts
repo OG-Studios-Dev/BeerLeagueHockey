@@ -49,9 +49,16 @@ export interface RosterPlayer {
   attendance_status: StatEntryAttendanceStatus;
 }
 
+export interface GoalieAppearanceForCorrection {
+  playerId: string;
+  teamId: string;
+  teamType: 'home' | 'away';
+  fullName: string;
+}
+
 type ActionResult<T = unknown> =
   | { success: true; data: T }
-  | { success: false; error: string };
+  | { success: false; error: string; code?: 'playoff_winner' | 'unknown' };
 
 // ==============================================================================
 // VALIDATION
@@ -60,7 +67,7 @@ type ActionResult<T = unknown> =
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isValidUUID(value: string): boolean {
-  return UUID_REGEX.test(value);
+  return typeof value === 'string' && UUID_REGEX.test(value);
 }
 
 // ==============================================================================
@@ -108,6 +115,43 @@ async function verifyLeagueAdmin(leagueId: string): Promise<{ userId: string } |
   return null;
 }
 
+// A failed read is not proof that this game has no scorekeeper submission.
+async function submissionOwnership(
+  client: ReturnType<typeof createServiceRoleClient>,
+  gameId: string,
+): Promise<'submission' | 'none' | 'unknown'> {
+  const { data, error } = await client.from('game_submissions')
+    .select('game_id').eq('game_id', gameId).maybeSingle();
+  if (error || data === undefined) return 'unknown';
+  if (data === null) return 'none';
+  return data.game_id === gameId ? 'submission' : 'unknown';
+}
+
+const entryUnavailable = {
+  success: false,
+  error: 'Goal entry unavailable. Refresh the game and check the scorekeeper submission.',
+} as const;
+
+export async function getGameCompletionRoute(gameId: string): Promise<ActionResult<{
+  route: 'goals' | 'submission';
+}>> {
+  try {
+    if (!isValidUUID(gameId)) return { success: false, error: 'Invalid game ID' };
+    const client = createServiceRoleClient();
+    const { data: game, error } = await client.from('games')
+      .select('league_id, status').eq('id', gameId).single();
+    if (error || !game) return { success: false, error: 'Game not found' };
+    if (!await verifyLeagueAdmin(game.league_id)) return { success: false, error: 'Unauthorized' };
+    if (game.status !== 'in_progress' && game.status !== 'pending_verification') return entryUnavailable;
+    const owner = await submissionOwnership(client, gameId);
+    if (owner === 'submission') return { success: true, data: { route: 'submission' } };
+    if (owner === 'none' && game.status === 'in_progress') return { success: true, data: { route: 'goals' } };
+    return entryUnavailable;
+  } catch {
+    return entryUnavailable;
+  }
+}
+
 // ==============================================================================
 // GET GAME EVENTS FOR CORRECTION
 // ==============================================================================
@@ -115,10 +159,13 @@ async function verifyLeagueAdmin(leagueId: string): Promise<{ userId: string } |
 export async function getGameEventsForCorrection(gameId: string): Promise<ActionResult<{
   events: GameEventForCorrection[];
   rosters: RosterPlayer[];
+  goalieCaptureStatus: string | null;
+  goalieAppearances: GoalieAppearanceForCorrection[];
   homeTeamId: string;
   awayTeamId: string;
-  homeScore: number;
-  awayScore: number;
+  status: 'in_progress' | 'completed';
+  homeScore: number | null;
+  awayScore: number | null;
   seasonId: string;
   leagueId: string;
 }>> {
@@ -129,10 +176,11 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
 
     const serviceClient = createServiceRoleClient();
 
-    // Get game info
-    const { data: game, error: gameError } = await serviceClient
+    // Generated Supabase types omit the goalie capture column added by the applied migration.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: game, error: gameError } = await (serviceClient as any)
       .from('games')
-      .select('id, league_id, season_id, home_team_id, away_team_id, home_score, away_score, status')
+      .select('id, league_id, season_id, home_team_id, away_team_id, home_score, away_score, status, goalie_capture_status')
       .eq('id', gameId)
       .single();
 
@@ -145,6 +193,9 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
     if (!auth) {
       return { success: false, error: 'Unauthorized' };
     }
+
+    if (game.status !== 'completed' && (game.status !== 'in_progress'
+      || await submissionOwnership(serviceClient, gameId) !== 'none')) return entryUnavailable;
 
     // Get events with player names
     const { data: events, error: eventsError } = await serviceClient
@@ -175,7 +226,7 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
       .order('period', { ascending: true })
       .order('game_time_seconds', { ascending: false, nullsFirst: false });
 
-    if (eventsError) {
+    if (eventsError || !Array.isArray(events)) {
       return { success: false, error: 'Failed to load events' };
     }
 
@@ -202,7 +253,7 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
       rosterQuery = rosterQuery.eq('season_id', game.season_id);
     }
 
-    const [rostersResult, checkinsResult, subInvitationsResult] = await Promise.all([
+    const [rostersResult, checkinsResult, subInvitationsResult, goalieAppearancesResult] = await Promise.all([
       rosterQuery,
       serviceClient
         .from('game_checkins')
@@ -219,7 +270,16 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
         `)
         .eq('game_id', gameId)
         .in('team_id', teamIds),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- generated types omit game_goalie_appearances
+      (serviceClient as any)
+        .from('game_goalie_appearances')
+        .select('player_id, team_id, team_type, player:profiles!game_goalie_appearances_player_id_fkey(full_name)')
+        .eq('game_id', gameId),
     ]);
+
+    if (goalieAppearancesResult.error) {
+      return { success: false, error: 'Failed to load goalie appearances' };
+    }
 
     if (rostersResult.error || checkinsResult.error || subInvitationsResult.error) {
       return { success: false, error: 'Failed to load game attendance' };
@@ -228,6 +288,17 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
     const rosters = (rostersResult.data || []) as StatEntryRosterRow[];
     const checkins = (checkinsResult.data || []) as StatEntryCheckinRow[];
     const subInvitations = (subInvitationsResult.data || []) as StatEntrySubInvitationRow[];
+    const goalieAppearances: GoalieAppearanceForCorrection[] = (goalieAppearancesResult.data || []).map((appearance: {
+      player_id: string;
+      team_id: string;
+      team_type: string;
+      player: { full_name: string } | null;
+    }) => ({
+      playerId: appearance.player_id,
+      teamId: appearance.team_id,
+      teamType: appearance.team_type as 'home' | 'away',
+      fullName: appearance.player?.full_name || 'Unknown',
+    }));
 
     const jerseyMap = new Map(
       rosters.map((r) => [r.player_id, r.jersey_number ?? 0] as [string | null, number]) || []
@@ -268,10 +339,13 @@ export async function getGameEventsForCorrection(gameId: string): Promise<Action
       data: {
         events: formattedEvents,
         rosters: formattedRosters,
+        goalieCaptureStatus: game.goalie_capture_status ?? null,
+        goalieAppearances,
         homeTeamId: game.home_team_id,
         awayTeamId: game.away_team_id,
-        homeScore: game.home_score ?? 0,
-        awayScore: game.away_score ?? 0,
+        status: game.status,
+        homeScore: game.home_score,
+        awayScore: game.away_score,
         seasonId: game.season_id,
         leagueId: game.league_id,
       },
@@ -300,7 +374,7 @@ export async function deleteGameEvent(
     // Get event and game info
     const { data: event, error: eventError } = await serviceClient
       .from('game_events')
-      .select('id, game_id, event_type, player_id, period, game_id')
+      .select('id, game_id, event_type')
       .eq('id', eventId)
       .single();
 
@@ -311,7 +385,7 @@ export async function deleteGameEvent(
     // Get league_id for auth check
     const { data: game } = await serviceClient
       .from('games')
-      .select('league_id')
+      .select('league_id, status')
       .eq('id', event.game_id)
       .single();
 
@@ -324,7 +398,10 @@ export async function deleteGameEvent(
       return { success: false, error: 'Unauthorized' };
     }
 
-    const { error: correctionError } = await (serviceClient as any).rpc(
+    if (game.status !== 'in_progress' || !['goal', 'penalty'].includes(event.event_type)
+      || await submissionOwnership(serviceClient, event.game_id) !== 'none') return entryUnavailable;
+
+    const { data: correction, error: correctionError } = await (serviceClient as any).rpc(
       'correct_game_event_atomic',
       {
         p_operation: 'delete',
@@ -336,11 +413,11 @@ export async function deleteGameEvent(
       },
     );
 
-    if (correctionError) {
-      console.error('Atomic delete event error:', correctionError);
+    if (correctionError || correction?.game_id !== event.game_id || correction.event_id !== eventId) {
       return { success: false, error: 'Failed to delete event' };
     }
 
+    revalidatePath('/');
     return { success: true, data: undefined };
   } catch (error) {
     console.error('deleteGameEvent error:', error);
@@ -370,10 +447,11 @@ export async function updateGameEvent(
     const serviceClient = createServiceRoleClient();
     const { data: event } = await serviceClient.from('game_events').select('id, game_id').eq('id', eventId).single();
     if (!event) return { success: false, error: 'Event not found' };
-    const { data: game } = await serviceClient.from('games').select('league_id').eq('id', event.game_id).single();
+    const { data: game } = await serviceClient.from('games').select('league_id, status').eq('id', event.game_id).single();
     if (!game) return { success: false, error: 'Game not found' };
     const auth = await verifyLeagueAdmin(game.league_id);
     if (!auth) return { success: false, error: 'Unauthorized' };
+    if (game.status !== 'completed') return entryUnavailable;
     const payload: Record<string, unknown> = {};
     if (updates.teamId !== undefined) payload.team_id = updates.teamId;
     if (updates.teamType !== undefined) payload.team_type = updates.teamType;
@@ -383,12 +461,14 @@ export async function updateGameEvent(
     if (updates.goalieInNetId !== undefined) payload.goalie_in_net_id = updates.goalieInNetId;
     if (updates.period !== undefined) payload.period = updates.period;
     if (updates.penaltyMinutes !== undefined) payload.penalty_minutes = updates.penaltyMinutes;
-    const { error } = await (serviceClient as any).rpc('correct_game_event_atomic', {
+    const { data: correction, error } = await (serviceClient as any).rpc('correct_game_event_atomic', {
       p_operation: 'edit', p_event_id: eventId, p_game_id: event.game_id,
       p_changed_by: auth.userId, p_event: payload,
       p_reason: updates.reason || 'Admin stat correction',
     });
-    if (error) return { success: false, error: 'Failed to update event' };
+    if (error || correction?.game_id !== event.game_id || correction.event_id !== eventId) {
+      return { success: false, error: 'Failed to update event' };
+    }
     revalidatePath('/');
     return { success: true, data: undefined };
   } catch (error) {
@@ -401,7 +481,7 @@ export async function updateGameEvent(
 // ADD GAME EVENT
 // ==============================================================================
 
-export async function addGameEvent(data: {
+export interface AddGameEventInput {
   gameId: string;
   eventType: 'goal' | 'penalty' | 'save';
   period: number;
@@ -419,25 +499,26 @@ export async function addGameEvent(data: {
   isShortHanded?: boolean;
   isEmptyNet?: boolean;
   reason?: string;
-}): Promise<ActionResult<{ eventId: string }>> {
+}
+
+export type StatCorrectionBatchOperation =
+  | { operation: 'add'; event: Omit<AddGameEventInput, 'gameId' | 'reason'> }
+  | { operation: 'delete'; eventId: string };
+
+function validPenaltyMinutes(minutes: unknown): boolean {
+  return typeof minutes === 'number' && Number.isInteger(minutes) && minutes >= 1 && minutes <= 25;
+}
+
+export async function addGameEvent(data: AddGameEventInput): Promise<ActionResult<{ eventId: string }>> {
   try {
+    if (data.eventType !== 'goal' && data.eventType !== 'penalty') return entryUnavailable;
     const normalizedParticipants = data.eventType === 'goal'
       ? normalizeGoalParticipantIds({
           scorerId: data.playerId ?? SPARE_PLAYER_OPTION_ID,
           assist1Id: data.assist1PlayerId,
           assist2Id: data.assist2PlayerId,
         })
-      : data.eventType === 'save'
-        ? {
-            playerId: data.playerId,
-            assist1PlayerId: data.shotByPlayerId,
-            assist2PlayerId: undefined,
-          }
-        : {
-          playerId: data.playerId,
-          assist1PlayerId: undefined,
-          assist2PlayerId: undefined,
-        };
+      : { playerId: data.playerId, assist1PlayerId: undefined, assist2PlayerId: undefined };
 
     const hasValidPlayerId = normalizedParticipants.playerId === null
       || isValidUUID(normalizedParticipants.playerId);
@@ -460,7 +541,7 @@ export async function addGameEvent(data: {
     // Get game info
     const { data: game } = await serviceClient
       .from('games')
-      .select('league_id')
+      .select('league_id, season_id, status, home_team_id, away_team_id')
       .eq('id', data.gameId)
       .single();
 
@@ -471,6 +552,35 @@ export async function addGameEvent(data: {
     const auth = await verifyLeagueAdmin(game.league_id);
     if (!auth) {
       return { success: false, error: 'Unauthorized' };
+    }
+
+    if (game.status !== 'in_progress'
+      || await submissionOwnership(serviceClient, data.gameId) !== 'none') return entryUnavailable;
+    if (!['home', 'away'].includes(data.teamType)
+      || data.teamId !== (data.teamType === 'home' ? game.home_team_id : game.away_team_id)
+      || !Number.isInteger(data.period) || data.period < 1 || data.period > 4) {
+      return { success: false, error: 'Invalid event team or period' };
+    }
+
+    if (data.eventType === 'penalty') {
+      if (!data.playerId || !validPenaltyMinutes(data.penaltyMinutes) || data.assist1PlayerId || data.assist2PlayerId) {
+        return { success: false, error: 'Invalid penalty' };
+      }
+      // Apply the picker’s eligibility rules, including accepted substitutes without a roster row.
+      let roster = serviceClient.from('team_rosters')
+        .select('player_id, team_id, jersey_number, position, player_type')
+        .eq('team_id', data.teamId).eq('player_id', data.playerId).eq('status', 'active').is('end_date', null);
+      if (game.season_id) roster = roster.eq('season_id', game.season_id);
+      const [players, invitations] = await Promise.all([
+        roster,
+        serviceClient.from('sub_invitations').select('invited_player_id, team_id, status')
+          .eq('game_id', data.gameId).eq('team_id', data.teamId).eq('invited_player_id', data.playerId),
+      ]);
+      if (players.error || invitations.error || !buildStatEntryPlayerOptions({
+        rosterRows: players.data ?? [], checkinRows: [], subInvitationRows: invitations.data ?? [],
+      }).some((player) => player.team_id === data.teamId && player.id === data.playerId)) {
+        return { success: false, error: 'Select an eligible player on this team' };
+      }
     }
 
     const clientEventId = `admin-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 10)}`;
@@ -491,11 +601,11 @@ export async function addGameEvent(data: {
         assist1_player_id: normalizedParticipants.assist1PlayerId || null,
         assist2_player_id: normalizedParticipants.assist2PlayerId || null,
         goalie_in_net_id: data.eventType === 'goal' ? data.goalieInNetId || null : null,
-        penalty_type: data.penaltyType || null,
-        penalty_minutes: data.penaltyMinutes ?? null,
-        is_power_play: data.isPowerPlay || false,
-        is_short_handed: data.isShortHanded || false,
-        is_empty_net: data.isEmptyNet || false,
+        penalty_type: data.eventType === 'penalty' ? data.penaltyType || null : null,
+        penalty_minutes: data.eventType === 'penalty' ? data.penaltyMinutes : null,
+        is_power_play: data.eventType === 'goal' && !!data.isPowerPlay,
+        is_short_handed: data.eventType === 'goal' && !!data.isShortHanded,
+        is_empty_net: data.eventType === 'goal' && !!data.isEmptyNet,
         entered_by: auth.userId,
         entered_at: new Date().toISOString(),
       };
@@ -511,8 +621,7 @@ export async function addGameEvent(data: {
       },
     );
 
-    if (insertError || !correction?.event_id) {
-      console.error('Insert event error:', insertError);
+    if (insertError || correction?.game_id !== data.gameId || !isValidUUID(correction.event_id)) {
       return { success: false, error: 'Failed to add event' };
     }
 
@@ -521,6 +630,159 @@ export async function addGameEvent(data: {
   } catch (error) {
     console.error('addGameEvent error:', error);
     return { success: false, error: 'Failed to add event' };
+  }
+}
+
+// ==============================================================================
+// APPLY A COMPLETED-GAME CORRECTION BATCH
+// ==============================================================================
+
+const MAX_STAT_CORRECTION_BATCH_OPERATIONS = 100;
+
+function validScore(score: unknown): score is number {
+  return typeof score === 'number' && Number.isSafeInteger(score) && score >= 0;
+}
+
+export async function correctGameEventsBatch(
+  gameId: string,
+  requestId: string,
+  operations: StatCorrectionBatchOperation[],
+  reason = 'Admin stat correction',
+): Promise<ActionResult<{ homeScore: number; awayScore: number }>> {
+  try {
+    if (!isValidUUID(gameId) || !isValidUUID(requestId) || !Array.isArray(operations)
+      || operations.length === 0 || operations.length > MAX_STAT_CORRECTION_BATCH_OPERATIONS) {
+      return { success: false, error: 'Invalid stat correction batch' };
+    }
+
+    const serviceClient = createServiceRoleClient();
+    const { data: game } = await serviceClient
+      .from('games')
+      .select('league_id, status')
+      .eq('id', gameId)
+      .single();
+
+    if (!game) return { success: false, error: 'Game not found' };
+    const auth = await verifyLeagueAdmin(game.league_id);
+    if (!auth) return { success: false, error: 'Unauthorized' };
+    if (game.status !== 'completed') return { success: false, error: 'Game must be completed' };
+
+    const preparedOperations: Record<string, unknown>[] = [];
+    for (const [index, operation] of operations.entries()) {
+      if (operation?.operation === 'delete') {
+        if (!isValidUUID(operation.eventId)) {
+          return { success: false, error: 'Invalid event ID' };
+        }
+        preparedOperations.push({ operation: 'delete', event_id: operation.eventId });
+        continue;
+      }
+
+      if (operation?.operation !== 'add' || !operation.event) {
+        return { success: false, error: 'Invalid stat correction operation' };
+      }
+
+      const data = operation.event;
+      if (!['goal', 'penalty', 'save'].includes(data.eventType)
+        || !['home', 'away'].includes(data.teamType)
+        || !Number.isInteger(data.period) || data.period < 1 || data.period > 4) {
+        return { success: false, error: 'Invalid stat correction event' };
+      }
+      if (data.eventType === 'penalty' && !validPenaltyMinutes(data.penaltyMinutes)) {
+        return { success: false, error: 'Invalid stat correction event' };
+      }
+
+      const normalizedParticipants = data.eventType === 'goal'
+        ? normalizeGoalParticipantIds({
+            scorerId: data.playerId ?? SPARE_PLAYER_OPTION_ID,
+            assist1Id: data.assist1PlayerId,
+            assist2Id: data.assist2PlayerId,
+          })
+        : data.eventType === 'save'
+          ? {
+              playerId: data.playerId,
+              assist1PlayerId: data.shotByPlayerId,
+              assist2PlayerId: undefined,
+            }
+          : {
+              playerId: data.playerId,
+              assist1PlayerId: undefined,
+              assist2PlayerId: undefined,
+            };
+
+      const hasValidPlayerId = normalizedParticipants.playerId === null
+        || isValidUUID(normalizedParticipants.playerId);
+      const hasValidRelatedIds = [
+        normalizedParticipants.assist1PlayerId,
+        normalizedParticipants.assist2PlayerId,
+        data.goalieInNetId,
+      ].every((playerId) => !playerId || isValidUUID(playerId));
+      if (!isValidUUID(data.teamId) || !hasValidPlayerId || !hasValidRelatedIds) {
+        return { success: false, error: 'Invalid ID format' };
+      }
+      if (data.eventType !== 'goal' && !normalizedParticipants.playerId) {
+        return { success: false, error: 'A real player is required for this event type' };
+      }
+
+      preparedOperations.push({
+        operation: 'add',
+        event: {
+          client_event_id: `admin-${requestId}-${index}`,
+          team_id: data.teamId,
+          team_type: data.teamType,
+          player_id: normalizedParticipants.playerId,
+          event_type: data.eventType,
+          period: data.period,
+          game_time_seconds: data.gameTimeSeconds ?? null,
+          assist1_player_id: normalizedParticipants.assist1PlayerId || null,
+          assist2_player_id: normalizedParticipants.assist2PlayerId || null,
+          goalie_in_net_id: data.eventType === 'goal' && !data.isEmptyNet ? data.goalieInNetId || null : null,
+          penalty_type: data.penaltyType || null,
+          penalty_minutes: data.penaltyMinutes ?? null,
+          is_power_play: data.isPowerPlay || false,
+          is_short_handed: data.isShortHanded || false,
+          is_empty_net: data.isEmptyNet || false,
+        },
+      });
+    }
+
+    // The database function applies the whole batch and derived rebuild atomically.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: result, error } = await (serviceClient as any).rpc(
+      'correct_game_events_batch_atomic',
+      {
+        p_game_id: gameId,
+        p_changed_by: auth.userId,
+        p_request_id: requestId,
+        p_operations: preparedOperations,
+        p_reason: reason || 'Admin stat correction',
+      },
+    );
+
+    if (error || result?.game_id !== gameId || result.operation_count !== operations.length
+      || !validScore(result.home_score) || !validScore(result.away_score)) {
+      if (error?.code === '23514'
+        && error.message === 'Winner-changing correction of a completed playoff game requires bracket repair') {
+        return { success: false, code: 'playoff_winner', error: 'Changing the playoff winner requires bracket repair' };
+      }
+      // An RPC transport failure or an invalid receipt cannot rule out a commit.
+      if (!result && ['22023', '23514', 'P0002'].includes(error?.code)
+        && error.message !== 'Correction request ID reused with different payload') {
+        return { success: false, error: 'Failed to apply stat corrections' };
+      }
+      return { success: false, code: 'unknown', error: 'Stat corrections not confirmed' };
+    }
+
+    revalidatePath('/');
+    return {
+      success: true,
+      data: {
+        homeScore: result.home_score,
+        awayScore: result.away_score,
+      },
+    };
+  } catch (error) {
+    console.error('correctGameEventsBatch error:', error);
+    return { success: false, code: 'unknown', error: 'Stat corrections not confirmed' };
   }
 }
 
@@ -542,12 +804,15 @@ export async function recalculateGameStats(gameId: string): Promise<ActionResult
     // Get game info for auth check
     const { data: game } = await serviceClient
       .from('games')
-      .select('league_id, season_id')
+      .select('league_id, season_id, status')
       .eq('id', gameId)
       .single();
 
     if (!game) {
       return { success: false, error: 'Game not found' };
+    }
+    if (game.status !== 'completed') {
+      return { success: false, error: 'Only completed games can be recalculated' };
     }
 
     const auth = await verifyLeagueAdmin(game.league_id);
@@ -592,18 +857,90 @@ export async function recalculateGameStats(gameId: string): Promise<ActionResult
       return { success: false, error: 'Failed to recalculate stats' };
     }
 
+    if (recalculated?.game_id !== gameId || !validScore(recalculated.home_score) || !validScore(recalculated.away_score)) {
+      return { success: false, error: 'Failed to confirm recalculated stats' };
+    }
     revalidatePath('/');
 
     return {
       success: true,
       data: {
-        homeScore: Number(recalculated?.home_score ?? 0),
-        awayScore: Number(recalculated?.away_score ?? 0),
+        homeScore: recalculated.home_score,
+        awayScore: recalculated.away_score,
       },
     };
   } catch (error) {
     console.error('recalculateGameStats error:', error);
     return { success: false, error: 'Failed to recalculate stats' };
+  }
+}
+
+export async function finalizeAdminGameStats(
+  gameId: string,
+  goalCaptureComplete: boolean,
+): Promise<ActionResult<{ homeScore: number; awayScore: number }>> {
+  try {
+    if (!isValidUUID(gameId)) {
+      return { success: false, error: 'Invalid game ID' };
+    }
+    if (goalCaptureComplete !== true) {
+      return {
+        success: false,
+        error: 'Confirm that all goals have been recorded before completing this game',
+      };
+    }
+
+    const serviceClient = createServiceRoleClient();
+    const { data: game, error: gameError } = await serviceClient
+      .from('games')
+      .select('league_id, status, home_score, away_score')
+      .eq('id', gameId)
+      .single();
+    if (gameError || !game) {
+      return { success: false, error: 'Game not found' };
+    }
+    if (game.status !== 'in_progress') {
+      return { success: false, error: 'Only an in-progress game can be completed this way' };
+    }
+
+    const auth = await verifyLeagueAdmin(game.league_id);
+    if (!auth) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
+    if (await submissionOwnership(serviceClient, gameId) !== 'none') return entryUnavailable;
+    if (!validScore(game.home_score) || !validScore(game.away_score)) {
+      return { success: false, error: 'Save both scores in Edit before completing this game' };
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: finalized, error: finalizeError } = await (serviceClient as any).rpc(
+      'finalize_admin_game_stats_atomic',
+      {
+        p_game_id: gameId,
+        p_changed_by: auth.userId,
+        p_goal_capture_complete: true,
+      },
+    );
+    if (finalizeError || finalized?.game_id !== gameId || finalized.status !== 'completed'
+      || finalized.home_score !== game.home_score || finalized.away_score !== game.away_score) {
+      return {
+        success: false,
+        error: 'Unable to complete game; confirm the goal ledger matches the saved score',
+      };
+    }
+
+    revalidatePath('/');
+    return {
+      success: true,
+      data: {
+        homeScore: finalized.home_score,
+        awayScore: finalized.away_score,
+      },
+    };
+  } catch (error) {
+    console.error('finalizeAdminGameStats error:', error);
+    return { success: false, error: 'Failed to complete game' };
   }
 }
 

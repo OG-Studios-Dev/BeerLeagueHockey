@@ -146,4 +146,141 @@ do $$ begin
   end if;
 end $$;
 
+-- Admin-only in-progress goal capture must preserve the saved score until the
+-- complete event ledger is explicitly attested and matches that score.
+insert into games(id,league_id,season_id,home_team_id,away_team_id,scheduled_at,status,home_score,away_score)
+values
+  ('61000000-0000-4000-8000-000000000010','31000000-0000-4000-8000-000000000001','41000000-0000-4000-8000-000000000001',
+   '51000000-0000-4000-8000-000000000001','51000000-0000-4000-8000-000000000002',now(),'in_progress',5,2),
+  ('61000000-0000-4000-8000-000000000011','31000000-0000-4000-8000-000000000001','41000000-0000-4000-8000-000000000001',
+   '51000000-0000-4000-8000-000000000001','51000000-0000-4000-8000-000000000002',now(),'in_progress',0,0);
+
+set role service_role;
+do $$ declare v_rejected boolean := false; begin
+  begin
+    perform public.finalize_admin_game_stats_atomic('61000000-0000-4000-8000-000000000010',
+      '11000000-0000-4000-8000-000000000001',true);
+  exception when check_violation then
+    if sqlerrm <> 'Goal event ledger does not match saved score' then raise; end if;
+    v_rejected := true;
+  end;
+  if not v_rejected then raise exception 'incomplete empty goal ledger unexpectedly finalized'; end if;
+end $$;
+reset role;
+-- As in the start and captain checks, inspect storage as fixture owner.
+-- The service role above only gets to execute the admin function.
+do $$ begin
+  if (select status::text <> 'in_progress' or home_score <> 5 or away_score <> 2
+      from games where id='61000000-0000-4000-8000-000000000010') then
+    raise exception 'rejected empty ledger changed game state or saved score';
+  end if;
+  if exists(select 1 from game_audit_log where game_id='61000000-0000-4000-8000-000000000010'
+      and action='admin_goal_capture_complete') then
+    raise exception 'rejected empty ledger wrote a completion audit';
+  end if;
+end $$;
+
+-- Populate the ledger through the same atomic correction RPC used by the UI.
+set role service_role;
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-home-1","team_id":"51000000-0000-4000-8000-000000000001","team_type":"home","player_id":"11000000-0000-4000-8000-000000000011","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-home-2","team_id":"51000000-0000-4000-8000-000000000001","team_type":"home","player_id":"11000000-0000-4000-8000-000000000011","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-home-3","team_id":"51000000-0000-4000-8000-000000000001","team_type":"home","player_id":"11000000-0000-4000-8000-000000000011","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-home-4","team_id":"51000000-0000-4000-8000-000000000001","team_type":"home","player_id":"11000000-0000-4000-8000-000000000011","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-home-5","team_id":"51000000-0000-4000-8000-000000000001","team_type":"home","player_id":"11000000-0000-4000-8000-000000000011","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-away-1","team_id":"51000000-0000-4000-8000-000000000002","team_type":"away","player_id":"11000000-0000-4000-8000-000000000013","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+select public.correct_game_event_atomic('add',null,'61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',
+  '{"client_event_id":"admin-goal-away-2","team_id":"51000000-0000-4000-8000-000000000002","team_type":"away","player_id":"11000000-0000-4000-8000-000000000013","event_type":"goal","period":1}'::jsonb,'fixture goal capture');
+reset role;
+
+do $$ declare v_rejected boolean := false; begin
+  if (select home_score <> 5 or away_score <> 2 or status::text <> 'in_progress'
+      from games where id='61000000-0000-4000-8000-000000000010') then
+    raise exception 'in-progress goal entry overwrote the manually saved score';
+  end if;
+  begin
+    perform public.finalize_admin_game_stats_atomic('61000000-0000-4000-8000-000000000010',
+      '11000000-0000-4000-8000-000000000001',false);
+  exception when invalid_parameter_value then v_rejected := true;
+  end;
+  if not v_rejected then raise exception 'finalization without explicit confirmation unexpectedly succeeded'; end if;
+
+  v_rejected := false;
+  begin
+    perform public.finalize_admin_game_stats_atomic('61000000-0000-4000-8000-000000000010',
+      '11000000-0000-4000-8000-000000000011',true);
+  exception when insufficient_privilege then v_rejected := true;
+  end;
+  if not v_rejected then raise exception 'non-admin goal-ledger finalization unexpectedly succeeded'; end if;
+end $$;
+
+set role service_role;
+select public.finalize_admin_game_stats_atomic('61000000-0000-4000-8000-000000000010',
+  '11000000-0000-4000-8000-000000000001',true);
+reset role;
+do $$ begin
+  if (select status::text <> 'completed' or home_score <> 5 or away_score <> 2
+      or skater_capture_status <> 'complete'
+      from games where id='61000000-0000-4000-8000-000000000010') then
+    raise exception 'admin goal-ledger completion did not preserve score and complete capture';
+  end if;
+  if exists(select 1 from game_submissions where game_id='61000000-0000-4000-8000-000000000010') then
+    raise exception 'admin goal-ledger completion created a captain submission';
+  end if;
+  if not exists(select 1 from player_stats where game_id='61000000-0000-4000-8000-000000000010'
+      and player_id='11000000-0000-4000-8000-000000000011' and goals=5)
+    or not exists(select 1 from player_stats where game_id='61000000-0000-4000-8000-000000000010'
+      and player_id='11000000-0000-4000-8000-000000000013' and goals=2) then
+    raise exception 'admin goal-ledger completion did not rebuild player stats';
+  end if;
+  if not exists(select 1 from game_stats where game_id='61000000-0000-4000-8000-000000000010'
+      and stat_type='Goal' and value=5 and locked=true) then
+    raise exception 'admin goal-ledger completion did not lock rebuilt event stats';
+  end if;
+  if (select count(*) <> 1 from game_audit_log where game_id='61000000-0000-4000-8000-000000000010'
+      and action='admin_goal_capture_complete') then
+    raise exception 'admin goal-ledger completion audit missing or duplicated';
+  end if;
+end $$;
+
+insert into game_submissions(game_id,league_id,status,submitted_at)
+values('61000000-0000-4000-8000-000000000011','31000000-0000-4000-8000-000000000001','submitted',now());
+set role service_role;
+do $$ declare v_rejected boolean := false; begin
+  begin
+    perform public.finalize_admin_game_stats_atomic('61000000-0000-4000-8000-000000000011',
+      '11000000-0000-4000-8000-000000000001',true);
+  exception when check_violation then
+    if sqlerrm <> 'Admin goal-ledger completion requires no game submission' then raise; end if;
+    v_rejected := true;
+  end;
+  if not v_rejected then raise exception 'admin finalization consumed an existing captain submission'; end if;
+end $$;
+reset role;
+
+-- The RPC is service-role-only; assert effective privileges, not just ACL text.
+do $$ begin
+  if has_function_privilege('anon', 'public.finalize_admin_game_stats_atomic(uuid,uuid,boolean)', 'execute') then
+    raise exception 'anon can execute admin goal-ledger finalizer';
+  end if;
+  if has_function_privilege('authenticated', 'public.finalize_admin_game_stats_atomic(uuid,uuid,boolean)', 'execute') then
+    raise exception 'authenticated can execute admin goal-ledger finalizer';
+  end if;
+  if not has_function_privilege('service_role', 'public.finalize_admin_game_stats_atomic(uuid,uuid,boolean)', 'execute') then
+    raise exception 'service_role cannot execute admin goal-ledger finalizer';
+  end if;
+end $$;
+
 select 'production-shaped catalog integration tests passed' as result;

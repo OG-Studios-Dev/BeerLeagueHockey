@@ -27,6 +27,7 @@ interface GameCardProps {
   onCancel?: () => void;
   onAssignScorekeeper?: () => void;
   onComplete?: () => void;
+  onEditStats?: () => void;
   onGenerateRecap?: () => void;
   isCompleting?: boolean;
   isGeneratingRecap?: boolean;
@@ -216,6 +217,7 @@ export function GameCardCompact({
   onCancel,
   onAssignScorekeeper,
   onComplete,
+  onEditStats,
   onGenerateRecap,
   isCompleting = false,
   isGeneratingRecap = false,
@@ -227,6 +229,7 @@ export function GameCardCompact({
   const homeTeam = game.home_team;
   const awayTeam = game.away_team;
   const gameHref = getGameHref(game, pathname, leagueId);
+  const stats = useTranslations('statCorrection');
   const actionAvailability = getGameAdminActionAvailability(game.status);
   const actionDisabled = isCompleting || isGeneratingRecap;
 
@@ -304,10 +307,21 @@ export function GameCardCompact({
               onComplete();
             }}
             disabled={actionDisabled}
-            className="p-2 rounded-lg text-neutral-400 hover:text-green-500 hover:bg-green-500/10 disabled:opacity-50 disabled:pointer-events-none transition-colors"
+            className="flex items-center gap-1 p-2 rounded-lg text-xs text-neutral-400 hover:text-green-500 hover:bg-green-500/10 disabled:opacity-50 disabled:pointer-events-none transition-colors"
+            aria-label={t('completeGame')}
             title={t('completeGame')}
           >
             {isCompleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+            <span className="hidden lg:inline">{t('completeGame')}</span>
+          </button>
+        )}
+        {onEditStats && (actionAvailability.canEditStats || game.status === 'scheduled') && (
+          <button
+            onClick={(e) => { e.stopPropagation(); onEditStats(); }}
+            disabled={actionDisabled}
+            className="whitespace-nowrap px-2 py-1.5 text-xs font-medium text-orange-400 hover:bg-orange-500/10 rounded-lg"
+          >
+            {stats('editStats')}
           </button>
         )}
         {onGenerateRecap && actionAvailability.canGenerateGameRecap && (

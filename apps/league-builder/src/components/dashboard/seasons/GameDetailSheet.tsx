@@ -10,6 +10,8 @@
 
 import { useState, useMemo, useEffect } from 'react';
 import { useTranslations } from 'next-intl';
+import { Link } from '@/i18n/navigation';
+import { buildSeasonWorkspaceHref } from '@/lib/dashboard/workspace-routes';
 import { cn } from '@hockey-life/ui/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
@@ -39,7 +41,7 @@ import {
   postponeGame,
   adminFinalizeStuckGame,
   adminReopenStuckGame,
-  type GameStatus,
+  type Game,
 } from '@/lib/actions/games';
 import type { ScheduledGame, Team } from '@/lib/schedule/types';
 
@@ -48,11 +50,13 @@ import type { ScheduledGame, Team } from '@/lib/schedule/types';
 // ============================================================================
 
 interface GameDetailSheetProps {
+  leagueId: string;
+  seasonId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   game: ScheduledGame | null;
   teams: Team[];
-  onGameUpdated: () => void;
+  onGameUpdated: (updated?: Game) => void;
 }
 
 // ============================================================================
@@ -120,6 +124,8 @@ function toDatetimeLocal(date: Date): string {
 // ============================================================================
 
 export function GameDetailSheet({
+  leagueId,
+  seasonId,
   open,
   onOpenChange,
   game,
@@ -127,6 +133,7 @@ export function GameDetailSheet({
   onGameUpdated,
 }: GameDetailSheetProps) {
   const t = useTranslations('schedule');
+  const stats = useTranslations('statCorrection');
 
   const teamsById = useMemo(
     () => Object.fromEntries(teams.map((team) => [team.id, team])),
@@ -171,6 +178,12 @@ export function GameDetailSheet({
   const homeTeam = teamsById[game.homeTeamId];
   const awayTeam = teamsById[game.awayTeamId];
   const isEditable = status === 'scheduled' || status === 'in_progress';
+  const savedScore = game.status === 'scheduled' && game.id &&
+    game.homeScore != null && game.awayScore != null &&
+    homeScore === String(game.homeScore) && awayScore === String(game.awayScore)
+    ? { home_score: game.homeScore, away_score: game.awayScore }
+    : null;
+  const isUpdating = isSavingScore || isChangingStatus;
 
   // ------------------------------------------------------------------
   // HANDLERS
@@ -200,7 +213,7 @@ export function GameDetailSheet({
 
       if (result.success) {
         toast.success(t('scoreUpdated'));
-        onGameUpdated();
+        onGameUpdated(result.data);
       } else {
         toast.error(result.error);
       }
@@ -212,28 +225,19 @@ export function GameDetailSheet({
   };
 
   const handleStatusChange = async (newStatus: 'in_progress' | 'completed') => {
-    if (!game.id) return;
+    if (!game.id || isUpdating || (newStatus === 'completed' && !savedScore)) return;
 
     setIsChangingStatus(true);
     try {
-      const updates: { status: GameStatus; home_score?: number; away_score?: number } = {
+      const result = await updateGame(game.id, {
         status: newStatus,
-      };
-
-      // When completing, include current scores
-      if (newStatus === 'completed') {
-        const home = homeScore !== '' ? parseInt(homeScore, 10) : 0;
-        const away = awayScore !== '' ? parseInt(awayScore, 10) : 0;
-        updates.home_score = home;
-        updates.away_score = away;
-      }
-
-      const result = await updateGame(game.id, updates);
+        ...(newStatus === 'completed' ? savedScore : {}),
+      });
 
       if (result.success) {
         const label = newStatus === 'in_progress' ? 'started' : 'completed';
         toast.success(t('gameStatusChanged', { status: label }));
-        onGameUpdated();
+        onGameUpdated(result.data);
       } else {
         toast.error(result.error);
       }
@@ -490,6 +494,7 @@ export function GameDetailSheet({
                       min={0}
                       max={99}
                       value={homeScore}
+                      disabled={isUpdating}
                       onChange={(e) => setHomeScore(e.target.value)}
                       placeholder="0"
                       className="w-full px-3 py-2 rounded-lg bg-neutral-800 border border-white/10 text-white text-center text-lg font-bold tabular-nums focus:ring-rink-500 focus:border-rink-500"
@@ -505,6 +510,7 @@ export function GameDetailSheet({
                       min={0}
                       max={99}
                       value={awayScore}
+                      disabled={isUpdating}
                       onChange={(e) => setAwayScore(e.target.value)}
                       placeholder="0"
                       className="w-full px-3 py-2 rounded-lg bg-neutral-800 border border-white/10 text-white text-center text-lg font-bold tabular-nums focus:ring-rink-500 focus:border-rink-500"
@@ -513,7 +519,7 @@ export function GameDetailSheet({
                 </div>
                 <Button
                   onClick={handleSaveScore}
-                  disabled={isSavingScore || (homeScore === '' && awayScore === '')}
+                  disabled={isUpdating || (homeScore === '' && awayScore === '')}
                   size="sm"
                   className="w-full bg-rink-500 hover:bg-rink-600 text-black font-medium"
                 >
@@ -560,7 +566,7 @@ export function GameDetailSheet({
                   {status === 'scheduled' && (
                     <Button
                       onClick={() => handleStatusChange('in_progress')}
-                      disabled={isChangingStatus}
+                      disabled={isUpdating}
                       size="sm"
                       className="bg-cyan-600 hover:bg-cyan-700 text-white"
                     >
@@ -573,11 +579,18 @@ export function GameDetailSheet({
                     </Button>
                   )}
 
-                  {/* Complete Game */}
-                  {(status === 'scheduled' || status === 'in_progress') && (
+                  {status === 'in_progress' && leagueId && seasonId && game.id && (
+                    <Button asChild size="sm" className="col-span-2 h-auto whitespace-normal bg-green-600 hover:bg-green-700 text-white py-2">
+                      <Link href={`${buildSeasonWorkspaceHref('', leagueId, seasonId, 'games')}/${game.id}`}>
+                        {stats('enterGoals')}
+                      </Link>
+                    </Button>
+                  )}
+
+                  {status === 'scheduled' && (
                     <Button
                       onClick={() => handleStatusChange('completed')}
-                      disabled={isChangingStatus}
+                      disabled={isUpdating || !savedScore}
                       size="sm"
                       className="bg-green-600 hover:bg-green-700 text-white"
                     >

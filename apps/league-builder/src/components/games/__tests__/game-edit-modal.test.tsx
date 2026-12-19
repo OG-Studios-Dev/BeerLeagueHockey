@@ -254,4 +254,29 @@ describe('GameEditModal', () => {
       expect.objectContaining({ home_score: 99, away_score: 0 }),
     );
   });
+
+  it('does not overwrite a saved in-progress score on a location-only edit', async () => {
+    await renderModal(gameWithNullScores({ status: 'in_progress', home_score: 2, away_score: 3 }));
+    await changeInput('location', 'New rink');
+    await submitForm();
+    expect(gameActions.updateGame).toHaveBeenCalledWith(gameWithNullScores().id, { location: 'New rink' });
+  });
+
+  it('publishes the score receipt rather than the earlier blank reschedule receipt on reopen', async () => {
+    const game = gameWithNullScores({ status: 'in_progress' });
+    const rescheduled = { ...game, scheduled_at: '2026-10-02T19:00:00.000Z' };
+    const scored = { ...rescheduled, home_score: 0, away_score: 2 };
+    gameActions.rescheduleGame.mockResolvedValueOnce({ success: true, data: rescheduled });
+    gameActions.updateGame.mockResolvedValueOnce({ success: true, data: scored });
+    const onSuccess = jest.fn();
+    await act(async () => {
+      root.render(<GameEditModal game={game} open onOpenChange={jest.fn()} onSuccess={onSuccess} />);
+    });
+    await changeInput('scheduledAt', '2026-10-02T19:00');
+    await changeInput('homeScore', '0');
+    await changeInput('awayScore', '2');
+    await submitForm();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledWith(scored);
+  });
 });
