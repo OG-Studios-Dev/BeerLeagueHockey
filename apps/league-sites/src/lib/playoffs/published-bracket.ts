@@ -1,11 +1,11 @@
 // next/headers enforces the App Router server-only boundary (not a server action).
 import { draftMode, headers } from 'next/headers';
-import { assertValidLeaguePageResponse, type PageSeriesTeam } from '@/lib/public-league-pages-contract';
+import { assertValidLeaguePageResponse, type PageSeries, type PageSeriesTeam } from '@/lib/public-league-pages-contract';
 import { HOCKEY_LIFE_ID, isHockeyLife } from '@/lib/standings/hockey-life-ranking';
 import type { League, Season } from '@/lib/types';
 import { buildPlayoffPreviewContext, type PlayoffPreviewContext } from './preview';
 
-// Publication approval is limited to the current Fall 2026 Hockey Life bracket.
+// Publication approval is limited to the Fall 2026 Hockey Life bracket.
 export const FALL_26 = '145ac7ee-99fb-4a50-a0b5-37f24e9991f3';
 const PUBLISHED_URL = `https://hockey-life.beerleaguehockey.ca/api/public/league-pages?leagueSlug=hockey-life&page=playoffs&seasonId=${FALL_26}`;
 
@@ -56,17 +56,43 @@ function visiblePage(league: League, key: string) {
     item && !item.isExternal && !item.isCustomPage && item.href === `/${key}`)));
 }
 
-function eligible(season: Season | null) {
-  return season?.id === FALL_26 && season.league_id === HOCKEY_LIFE_ID && season.status === 'playoffs';
+function eligible({ selected, current, visible, requested }: Scope) {
+  if (selected.id !== FALL_26 || selected.league_id !== HOCKEY_LIFE_ID || !current || current.league_id !== HOCKEY_LIFE_ID ||
+      !visible.some(s => s.id === FALL_26 && s.league_id === HOCKEY_LIFE_ID && s.status === selected.status)) return false;
+
+  if (selected.status === 'playoffs') {
+    return current.id === FALL_26 && current.status === 'playoffs' && (requested === undefined || requested === FALL_26);
+  }
+  // Only an explicit selection can open the completed bracket after the season rolls over.
+  return requested === FALL_26 && selected.status === 'completed' && current.id !== FALL_26 &&
+    Date.parse(current.start_date) > Date.parse(selected.start_date) &&
+    visible.some(s => s.id === current.id && s.league_id === HOCKEY_LIFE_ID &&
+      s.status === current.status && s.start_date === current.start_date);
+}
+
+function validArchive(series: PageSeries[], championId: Season['champion_team_id']) {
+  if (!series.length || series.some(s => s.status !== 'completed' || !s.winnerId)) return false;
+
+  const lastRound = Math.max(...series.map(s => s.roundNumber));
+  const finals = series.filter(s => s.roundNumber === lastRound);
+  if (finals.length !== 1) return false;
+
+  const [final] = finals;
+  if (!final.highSeed || !final.lowSeed || final.highSeed.id === final.lowSeed.id ||
+      (championId != null && final.winnerId !== championId)) return false;
+
+  // The public contract already verifies that the winner is one of these seeds.
+  return final.winnerId === final.highSeed.id
+    ? final.highSeedWins > final.lowSeedWins
+    : final.lowSeedWins > final.highSeedWins;
 }
 
 const team = (seed: PageSeriesTeam | null) => seed && ({ name: seed.name, logo_url: seed.logoUrl });
 
 export async function readPublishedBracket(scope: Scope): Promise<PublishedBracket> {
-  const { league, slug, selected, current, visible, requested, editor } = scope;
+  const { league, slug, selected, editor } = scope;
   if (slug !== 'hockey-life' || !isHockeyLife(league) || league.status !== 'active' || league.is_public !== true ||
-      !eligible(selected) || !eligible(current) || !visible.some(eligible) || (requested !== undefined && requested !== FALL_26) ||
-      editor || !visiblePage(league, 'playoffs') || !visiblePage(league, 'schedule')) return { state: 'hidden' };
+      !eligible(scope) || editor || !visiblePage(league, 'playoffs') || !visiblePage(league, 'schedule')) return { state: 'hidden' };
 
   try {
     const request = await headers();
@@ -83,12 +109,13 @@ export async function readPublishedBracket(scope: Scope): Promise<PublishedBrack
     assertValidLeaguePageResponse(payload, slug);
     if (payload.page !== 'playoffs' || payload.league.id !== league.id || payload.selectedSeason?.id !== FALL_26 ||
         payload.selectedSeason.status !== selected.status || !payload.seasons.some(s => s.id === FALL_26 && s.status === selected.status) ||
+        (selected.status === 'completed' && !validArchive(payload.series, selected.champion_team_id)) ||
         payload.series.some(s => s.divisionId !== null || s.divisionName !== null || s.roundNumber < 1 || s.seriesNumber < 1 ||
           (s.winnerId && s.status !== 'completed') || (s.nextGame && (!s.highSeed || !s.lowSeed || s.status === 'completed')))) {
       return { state: 'unavailable' };
     }
     // Reuse this public response for the existing forecast selector rather than loading standings a second time.
-    const preview = visiblePage(league, 'standings') ? buildPlayoffPreviewContext(payload.standings.map(s => ({
+    const preview = selected.status === 'playoffs' && visiblePage(league, 'standings') ? buildPlayoffPreviewContext(payload.standings.map(s => ({
       team_id: s.teamId, team_name: s.teamName, team_logo: s.logoUrl, points: s.points,
       division_id: s.divisionId, division_name: s.divisionName,
     })), payload.previewConfig.useDivisionPlayoffs ?? selected.use_division_playoffs ?? undefined) : null;
