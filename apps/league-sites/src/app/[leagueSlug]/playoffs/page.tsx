@@ -349,7 +349,9 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
   const league = await getLeagueBySlug(leagueSlug);
   if (!league) notFound();
 
-  const checkCurrent = isHockeyLife(league) && (seasonParam === undefined || seasonParam === FALL_26);
+  const hockeyLife = isHockeyLife(league);
+  const requestedFall = hockeyLife && seasonParam === FALL_26;
+  const checkCurrent = requestedFall || (hockeyLife && seasonParam === undefined);
   const policy = checkCurrent ? { strict: true } : undefined;
   const lookups = [getSeasons(league.id, policy), getCurrentSeason(league.id, policy)] as const;
   const selection = checkCurrent
@@ -364,14 +366,14 @@ export default async function PlayoffsPage({ params, searchParams }: PlayoffsPag
   const [seasons, defaultSeason] = selection ?? [[], null];
 
   const activeSeason = seasonParam
-    ? seasons.find((s) => s.id === seasonParam) ?? defaultSeason
+    ? seasons.find((s) => s.id === seasonParam) ?? (requestedFall ? null : defaultSeason)
     : defaultSeason;
 
-  const fall26 = isHockeyLife(league) && activeSeason?.id === FALL_26 && (!defaultSeason || defaultSeason.id === FALL_26);
+  const fall26 = hockeyLife && activeSeason?.id === FALL_26;
   const official = fall26 && activeSeason
     ? await readPublishedBracket({ league, slug: leagueSlug, selected: activeSeason, current: defaultSeason,
         visible: seasons, requested: seasonParam, editor: preview !== undefined })
-    : selection && checkCurrent && !defaultSeason && (seasonParam === FALL_26 || seasons.some(s => s.id === FALL_26))
+    : selection && checkCurrent && !activeSeason && (requestedFall || seasons.some(s => s.id === FALL_26))
       ? { state: 'hidden' as const } : null;
   const [series, previewContext] = official
     ? official.state === 'published' ? [official.series, official.preview] : [[], null]

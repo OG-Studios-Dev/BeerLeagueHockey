@@ -18,7 +18,7 @@ const originalFetch = global.fetch;
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), draftMode: () => mockDraft() }));
 jest.mock('@/lib/data', () => ({ getLeagueBySlug: () => mockLeague(), getCurrentSeason: () => mockCurrent(),
-  getSeasons: () => mockSeasons(), getStandings: () => mockStandings() }));
+  getSeasons: () => mockSeasons(), getStandings: (...args: unknown[]) => mockStandings(...args) }));
 jest.mock('@/lib/supabase/server', () => ({ createClient: () => mockLegacy() }));
 jest.mock('@/lib/standings/public-positions', () => ({ readPublicStandingsConfig: () => null }));
 jest.mock('@/components/SeasonSelector', () => ({ SeasonSelector: () => null }));
@@ -60,6 +60,99 @@ it.each(['ordinary-organization-preview.vercel.app', 'hockey-life.beerleaguehock
   expect(html).toContain(`/hockey-life/games/${uuid(4)}`); expect(html.match(/>TBD</g)).toHaveLength(2);
   expect(html).not.toContain(' Champions'); expect(html).not.toContain('BYE');
   expect(html).toContain('Forecast panel'); expect(mockLegacy).not.toHaveBeenCalled(); expect(mockStandings).not.toHaveBeenCalled();
+});
+
+describe('published Fall archive after the season changes', () => {
+  const fall = { ...season, status: 'completed', start_date: '2026-09-01', champion_team_id: teams[1].id };
+  const winter = { ...season, id: uuid(6), name: 'Winter 2027', status: 'active', start_date: '2027-01-01' };
+  const completed = { ...selectedSeason, status: 'completed' };
+  const final = { ...series, id: uuid(5), roundNumber: 2, status: 'completed', nextGame: null,
+    lowSeedWins: 1, winnerId: teams[1].id };
+  const opponents = ['East', 'West'].map((name, i) => ({ ...teams[i], name, id: uuid(i + 7), slug: name.toLowerCase() }));
+  const semifinals = opponents.map(({ id, name, logoUrl }, i) => ({ ...series, id: uuid(i + 9), seriesNumber: i + 1,
+    highSeed: seed(i), lowSeed: { id, name, logoUrl }, highSeedWins: 1, winnerId: teams[i].id, status: 'completed', nextGame: null }));
+  const archive = { ...fixture, selectedSeason: completed, teams: [...teams, ...opponents], series: [final, ...semifinals],
+    seasons: [{ id: winter.id, name: winter.name, status: winter.status }, completed] };
+
+  beforeEach(() => {
+    mockCurrent.mockResolvedValue(winter);
+    mockSeasons.mockResolvedValue([winter, fall]);
+    respond(archive);
+  });
+
+  it('renders the published rounds and final winner only for an explicit Fall selection', async () => {
+    const html = await render({ season: seasonId });
+    expect(html).not.toContain('Playoff bracket not yet generated');
+    expect(html).toContain('Official Bracket');
+    expect(html).toMatch(/Fall 2026 Champions<\/p><p[^>]*>Lower<\/p>/);
+    expect(html).toMatch(/Semifinals.*East.*West.*Championship.*Upper.*Lower/);
+    expect(html).not.toMatch(/Forecast panel|Next Game|TBD/);
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(mockGet).toHaveBeenCalledWith(url, { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: expect.any(AbortSignal) });
+    expect(mockLegacy).not.toHaveBeenCalled(); expect(mockStandings).not.toHaveBeenCalled();
+  });
+
+  it('uses the published high-seed winner when no separate season champion is recorded', async () => {
+    mockSeasons.mockResolvedValue([winter, { ...fall, champion_team_id: null }]);
+    respond({ ...archive, series: [...semifinals, { ...final, winnerId: teams[0].id, highSeedWins: 2 }] });
+    expect(await render({ season: seasonId })).toMatch(/Fall 2026 Champions<\/p><p[^>]*>Upper<\/p>/);
+  });
+
+  it.each([
+    ['empty archive', []],
+    ['still playing a semifinal', [series, semifinals[1], final]],
+    ['no final', semifinals],
+    ['two finals', [...archive.series, { ...final, id: uuid(11), seriesNumber: 2 }]],
+    ['unfinished final', [...semifinals, { ...final, status: 'pending', winnerId: null }]],
+    ['missing winner', [...semifinals, { ...final, winnerId: null }]],
+    ['non-participant winner', [{ ...final, winnerId: opponents[0].id }]],
+    ['missing opponent', [{ ...final, highSeed: null }]],
+    ['identical finalists', [{ ...final, highSeed: final.lowSeed }]],
+    ['contradictory wins', [{ ...final, highSeedWins: 2 }]],
+    ['winner disagrees with season champion', [{ ...final, winnerId: teams[0].id, highSeedWins: 2 }]],
+  ] as const)('withholds an invalid archived result: %s', async (_label, rows) => {
+    respond({ ...archive, series: rows });
+    const html = await render({ season: seasonId });
+    expect(html).toContain('temporarily unavailable');
+    expect(html).not.toMatch(/Champions|Upper|Lower|Forecast panel|not yet generated/);
+    expect(mockLegacy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the unqualified page on Winter', async () => {
+    const html = await render();
+    expect(mockStandings).toHaveBeenCalledWith(leagueId, winter.id);
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(html).toContain('Forecast panel'); expect(html).not.toMatch(/Champions|Official Bracket/);
+  });
+
+  it.each([
+    ['Fall not visible', () => mockSeasons.mockResolvedValue([winter])],
+    ['Fall not completed', () => mockSeasons.mockResolvedValue([winter, season])],
+    ['Fall owned by another league', () => mockSeasons.mockResolvedValue([winter, { ...fall, league_id: uuid(12) }])],
+    ['no current season', () => mockCurrent.mockResolvedValue(null)],
+    ['Fall still current', () => mockCurrent.mockResolvedValue(fall)],
+    ['current season not visible', () => mockSeasons.mockResolvedValue([fall])],
+    ['current season predates Fall', () => {
+      const prior = { ...winter, start_date: '2026-01-01' };
+      mockCurrent.mockResolvedValue(prior); mockSeasons.mockResolvedValue([prior, fall]);
+    }],
+    ['foreign current season', () => mockCurrent.mockResolvedValue({ ...winter, league_id: uuid(12) })],
+    ['private league', () => mockLeague.mockResolvedValue({ ...league, is_public: false })],
+    ['hidden schedule', () => mockLeague.mockResolvedValue({ ...league, settings: { website: { visiblePages: { schedule: false } } } })],
+    ['editor frame', () => mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-dest': 'iframe' }))],
+  ] as const)('never falls through to the default or anonymous reader: %s', async (_label, setup) => {
+    setup();
+    expect(await render({ season: seasonId })).toContain('not published on this page');
+    expect(mockGet).not.toHaveBeenCalled(); expect(mockLegacy).not.toHaveBeenCalled(); expect(mockStandings).not.toHaveBeenCalled();
+  });
+
+  it('does not substitute the old in-progress publication for a completed bracket', async () => {
+    respond(fixture);
+    const html = await render({ season: seasonId });
+    expect(html).toContain('temporarily unavailable');
+    expect(html).not.toMatch(/Next Game|Upper|Forecast panel|not yet generated/);
+    expect(mockLegacy).not.toHaveBeenCalled();
+  });
 });
 
 it.each(['playoffs', 'schedule'])('hides the entire scoped result when %s is disabled', async key => {
