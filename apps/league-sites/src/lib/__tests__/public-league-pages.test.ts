@@ -516,6 +516,14 @@ describe('public Teams source decoder (simulated selected-season rows)', () => {
 
     expect(positioning?.attendanceSource).toBe('confirmed-plus-fallback-roster-appearances');
     expect(positioning?.teams).toHaveLength(2);
+    // Validate before JSON serialization, just like the public route. Undefined keys still count.
+    const selectedSeason = { id: SEASON_ID, name: 'Summer', status: 'active' };
+    expect(() => assertValidLeaguePageResponse({
+      schemaVersion: 1, page: 'teams',
+      league: { id: LEAGUE_ID, slug: 'hockey-life', name: 'Hockey Life' },
+      seasons: [selectedSeason], selectedSeason,
+      divisions: [{ id: DIVISION_ID, name: 'Summer' }], teams, positioning,
+    }, 'hockey-life')).not.toThrow();
     expect(positioning?.teams.find((team) => team.teamId === TEAM_A)?.metrics).toMatchObject({
       overall: { rank: 1, value: 2, valueLabel: '2 pts' },
       offense: { rank: 1, value: 5, valueLabel: '5 GF' },
