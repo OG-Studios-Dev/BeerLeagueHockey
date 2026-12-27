@@ -367,7 +367,7 @@ export function buildTeamsDirectoryBumpChartData({
       logoUrl: team?.logo_url || team?.logo || standing.team_logo || null,
       primaryColor: team ? resolveTeamPrimaryColor(team) : 'var(--league-primary)',
       divisionId: divisionPositions ? standing.division_id ?? null : team?.division_id || standing.division_id || null,
-      divisionPosition: divisionPositions?.get(standing.team_id),
+      ...(divisionPositions ? { divisionPosition: divisionPositions.get(standing.team_id) } : {}),
       metrics: {
         overall: {
           rank: standing.displayRank ?? overallRanks.get(standing.team_id) ?? totalTeams,
