@@ -1,0 +1,577 @@
+.hlcc .sp-root {
+  --sp-ice: #c3eaff;
+  --sp-goals: #7cecf5;
+  --sp-assists: #c0a7ff;
+  --sp-muted: #afc2da;
+  --sp-line: #adcae42b;
+  width: 100%;
+  min-width: 0;
+  color: #f6faff;
+  color-scheme: dark;
+  font-size: 14px;
+  line-height: 1.4;
+  container: sports-panel / inline-size;
+}
+
+.hlcc .sp-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hlcc .sp-switch {
+  display: flex;
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--sp-line);
+  border-radius: 10px;
+  background: #060f2099;
+}
+
+.hlcc .sp-root button,
+.hlcc .sp-root select,
+.hlcc .sp-root input {
+  min-height: 44px;
+  color: inherit;
+  font: inherit;
+}
+
+.hlcc .sp-root button {
+  cursor: pointer;
+}
+
+.hlcc .sp-root :is(button, select, input, .sp-scroll):focus-visible {
+  outline: 2px solid var(--sp-ice);
+  outline-offset: -2px;
+}
+
+.hlcc .sp-switch button {
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.hlcc .sp-switch button:hover,
+.hlcc .sp-sort:hover {
+  background: #bce9ff14;
+}
+
+.hlcc .sp-switch button[aria-pressed="true"] {
+  color: var(--sp-ice);
+  background: #bce9ff26;
+  font-weight: 650;
+}
+
+.hlcc .sp-role-switch,
+.hlcc .sp-role-switch button {
+  border-radius: 999px;
+}
+
+.hlcc .sp-role-switch button[aria-pressed="true"] {
+  color: #10243b;
+  background: #c2e6fb;
+}
+
+.hlcc .sp-select,
+.hlcc .sp-search {
+  min-width: 0;
+  border: 1px solid var(--sp-line);
+  border-radius: 8px;
+  background: #101d30;
+}
+
+.hlcc .sp-select {
+  max-width: 100%;
+  padding: 4px 10px;
+}
+
+.hlcc .sp-stats-controls > .sp-select {
+  width: min(24%, 220px);
+}
+
+.hlcc .sp-search {
+  display: flex;
+  flex: 1;
+  align-items: center;
+}
+
+.hlcc .sp-search-icon {
+  position: relative;
+  flex: 0 0 12px;
+  height: 12px;
+  margin-inline-start: 12px;
+  border: 1.5px solid var(--sp-muted);
+  border-radius: 50%;
+}
+
+.hlcc .sp-search-icon::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 5px;
+  border-top: 1.5px solid var(--sp-muted);
+  transform: rotate(45deg);
+  transform-origin: left;
+}
+
+.hlcc .sp-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+}
+
+.hlcc .sp-search input::placeholder {
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.hlcc .sp-search button {
+  flex: 0 0 44px;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--sp-ice);
+  font-size: 22px;
+}
+
+.hlcc .sp-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0 9px;
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-goalie-note {
+  margin: 0 0 10px;
+  color: var(--sp-muted);
+  overflow-wrap: anywhere;
+}
+
+.hlcc .sp-legend {
+  display: flex;
+  gap: 16px;
+}
+
+.hlcc .sp-legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hlcc .sp-legend span::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sp-goals);
+}
+
+.hlcc .sp-legend span + span::before {
+  background: var(--sp-assists);
+}
+
+.hlcc .sp-scroll {
+  overflow-x: auto;
+  scrollbar-color: #57718e transparent;
+}
+
+.hlcc .sp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.hlcc .sp-table thead {
+  color: var(--sp-muted);
+  background: #b7dbff0a;
+}
+
+.hlcc .sp-table :is(th, td) {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--sp-line);
+}
+
+.hlcc .sp-player-table thead th {
+  padding-block: 0;
+}
+
+.hlcc .sp-player-table tbody tr:hover,
+.hlcc .sp-standing-table tbody tr:hover {
+  background: #b7dbff0c;
+}
+
+.hlcc .sp-player-table .sp-rank {
+  width: 36px;
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-player-table .sp-player-cell,
+.hlcc .sp-standing-table th:first-child {
+  text-align: left;
+}
+
+.hlcc .sp-player-table .sp-player-cell {
+  min-width: 150px;
+}
+
+.hlcc .sp-sort {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.hlcc .sp-table th[aria-sort],
+.hlcc .sp-sorted,
+.hlcc .sp-standing-table td:last-child {
+  color: var(--sp-ice);
+  font-weight: 700;
+}
+
+.hlcc .sp-identity,
+.hlcc .sp-team {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.hlcc .sp-identity strong,
+.hlcc .sp-team > span:last-child {
+  overflow-wrap: anywhere;
+}
+
+.hlcc .sp-emblem {
+  display: grid;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  color: var(--sp-ice);
+  font-size: 11px;
+  font-weight: 700;
+  background: #b4d5ff12;
+  border-radius: 8px;
+}
+
+.hlcc .sp-emblem img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.hlcc .sp-portrait {
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.hlcc .sp-portrait img {
+  object-fit: cover;
+}
+
+.hlcc .sp-player-name {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.hlcc .sp-player-name small,
+.hlcc .sp-unknown {
+  color: var(--sp-muted);
+  font-weight: 500;
+}
+
+.hlcc .sp-desktop-race {
+  width: 22%;
+}
+
+.hlcc .sp-mobile-race {
+  display: none;
+}
+
+.hlcc .sp-track {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #b6ddff15;
+}
+
+.hlcc .sp-track span:first-child {
+  background: linear-gradient(90deg, #55cadf, var(--sp-goals));
+}
+
+.hlcc .sp-track span:last-child {
+  background: linear-gradient(90deg, #a38be9, var(--sp-assists));
+}
+
+.hlcc .sp-empty {
+  margin: 0;
+  padding: 14px 8px;
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-empty p {
+  margin: 0;
+}
+
+.hlcc .sp-empty button {
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--sp-ice);
+  text-decoration: underline;
+}
+
+.hlcc .sp-standing-table caption {
+  padding: 0 0 9px;
+  text-align: left;
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-standing-table td {
+  width: 7.5%;
+}
+
+.hlcc .sp-position {
+  margin-top: 22px;
+  padding: 16px;
+  border: 1px solid var(--sp-line);
+  border-radius: 13px;
+  background: #060f203b;
+}
+
+.hlcc .sp-position h3,
+.hlcc .sp-date-group h3 {
+  margin: 0;
+  color: var(--sp-ice);
+  font-size: 15px;
+}
+
+.hlcc .sp-position-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 7px 0 4px;
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(20px, 1.25fr) minmax(0, 1.18fr);
+  align-items: stretch;
+  gap: 6px;
+}
+
+.hlcc .sp-chart ol {
+  display: grid;
+  grid-auto-rows: minmax(50px, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hlcc .sp-chart li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  border-bottom: 1px solid var(--sp-line);
+}
+
+.hlcc .sp-chart-rank,
+.hlcc .sp-chart-value {
+  flex: none;
+  color: var(--sp-ice);
+  font-variant-numeric: tabular-nums;
+}
+
+.hlcc .sp-chart-value {
+  margin-left: auto;
+  text-align: right;
+}
+
+.hlcc .sp-chart-value small {
+  color: var(--sp-muted);
+  font-size: 10px;
+}
+
+.hlcc .sp-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  fill: none;
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+}
+
+.hlcc .sp-schedule-controls {
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--sp-line);
+}
+
+.hlcc .sp-schedule-controls > .sp-select {
+  width: min(46%, 220px);
+}
+
+.hlcc .sp-date-group h3 {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--sp-line);
+  background: #b7dbff0d;
+}
+
+.hlcc .sp-date-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hlcc .sp-game {
+  display: grid;
+  grid-template-columns: minmax(112px, 22%) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border-bottom: 1px solid var(--sp-line);
+}
+
+.hlcc .sp-game-details {
+  display: flex;
+  flex-direction: column;
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-match {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.hlcc .sp-match-team {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.hlcc .sp-away,
+.hlcc .sp-away > .sp-team {
+  flex-direction: row-reverse;
+  text-align: right;
+}
+
+.hlcc .sp-score {
+  order: -1;
+  min-width: 1.5em;
+  text-align: center;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hlcc .sp-live {
+  color: var(--sp-goals);
+}
+
+.hlcc .sp-versus {
+  color: var(--sp-muted);
+}
+
+.hlcc .sp-future {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 8px 21px;
+  text-align: center;
+}
+
+.hlcc .sp-future .sp-match {
+  width: min(100%, 450px);
+  align-items: start;
+}
+
+.hlcc .sp-future .sp-team {
+  width: 100%;
+  flex-direction: column;
+  text-align: center;
+}
+
+.hlcc .sp-future .sp-emblem {
+  width: 58px;
+  height: 58px;
+  flex-basis: auto;
+}
+
+.hlcc .sp-future .sp-versus {
+  padding-top: 18px;
+}
+
+@container sports-panel (max-width: 700px) {
+  .hlcc .sp-stats-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: 'role team' 'search search';
+  }
+
+  .hlcc .sp-stats-controls .sp-switch { grid-area: role; }
+  .hlcc .sp-stats-controls .sp-select { grid-area: team; width: 100%; }
+  .hlcc .sp-stats-controls .sp-search { grid-area: search; }
+  .hlcc .sp-desktop-race { display: none; }
+  .hlcc .sp-mobile-race { display: block; margin-top: 3px; }
+  .hlcc .sp-player-table :is(th, td) { padding-inline: 3px; }
+  .hlcc .sp-player-table thead th { padding-inline: 0; }
+  .hlcc .sp-player-table thead .sp-player-cell { padding-inline: 3px; }
+  .hlcc .sp-player-table .sp-rank { width: 24px; min-width: 24px; }
+}
+
+@container sports-panel (max-width: 460px) {
+  .hlcc .sp-root button { font-size: 13px; }
+  .hlcc .sp-switch button { padding-inline: 8px; }
+  .hlcc .sp-meta,
+  .hlcc .sp-player-table,
+  .hlcc .sp-position { font-size: 12px; }
+  .hlcc .sp-player-table .sp-player-cell { min-width: 122px; }
+  .hlcc .sp-player-table .sp-portrait { display: none; }
+  .hlcc .sp-standing-table :is(th, td) { padding: 5px 2px; font-size: 11px; }
+  .hlcc .sp-standing-table .sp-team { gap: 4px; }
+  .hlcc .sp-standing-table .sp-emblem { width: 24px; height: 24px; flex-basis: 24px; }
+  .hlcc .sp-standing-table td { width: auto; }
+  .hlcc .sp-position { padding: 8px; }
+  .hlcc .sp-chart { gap: 4px; grid-template-columns: minmax(0, 1fr) minmax(18px, .35fr) minmax(0, 1.25fr); }
+  .hlcc .sp-chart li { gap: 4px; }
+  .hlcc .sp-chart .sp-team { gap: 4px; }
+  .hlcc .sp-chart .sp-emblem { display: none; }
+  .hlcc .sp-chart-value small { display: block; }
+  .hlcc .sp-game { grid-template-columns: minmax(0, 1fr); gap: 6px; padding-inline: 5px; }
+  .hlcc .sp-game-details { flex-flow: row wrap; gap: 2px 8px; font-size: 12px; }
+  .hlcc .sp-game:not(.sp-future) .sp-match { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .hlcc .sp-game:not(.sp-future) .sp-away,
+  .hlcc .sp-game:not(.sp-future) .sp-away > .sp-team { flex-direction: row; text-align: left; }
+  .hlcc .sp-game:not(.sp-future) .sp-score { order: 0; margin-left: auto; }
+  .hlcc .sp-game:not(.sp-future) .sp-versus { display: none; }
+}

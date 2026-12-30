@@ -1,6 +1,15 @@
 import { createServerClient } from '@supabase/ssr';
+import type { CookieOptions } from '@supabase/ssr';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import {
+  COMMAND_CENTER_FONTS,
+  COMMAND_CENTER_HOME_HEADER,
+  COMMAND_CENTER_HOST,
+  COMMAND_CENTER_PATH,
+  isCommandCenterHome,
+  requestsClassicHome,
+} from './lib/command-center-routing';
 
 /**
  * Multi-tenant subdomain routing middleware for Platform 2 (League Sites)
@@ -47,52 +56,37 @@ export async function middleware(request: NextRequest) {
   const url = request.nextUrl.clone();
   const hostname = request.headers.get('host') || '';
 
-  if (PASSTHROUGH_PATHS.has(url.pathname)) {
+  if (PASSTHROUGH_PATHS.has(url.pathname) ||
+      (hostname === COMMAND_CENTER_HOST && COMMAND_CENTER_FONTS.has(url.pathname))) {
     return NextResponse.next();
   }
 
-  // Extract subdomain
+  const commandCenterHome = process.env.VERCEL_ENV === 'production' &&
+    hostname === COMMAND_CENTER_HOST &&
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    isCommandCenterHome(url.pathname) &&
+    !requestsClassicHome(url.searchParams, request.headers.get('sec-fetch-dest'));
   const subdomain = getSubdomain(hostname);
+  let rewriteSlug: string | undefined;
 
-  // Build the base response (rewrite or passthrough)
-  let response: NextResponse;
-
-  if (subdomain && !RESERVED_SUBDOMAINS.includes(subdomain.toLowerCase())) {
-    // -----------------------------------------------------------------------
-    // Subdomain route: metro-hockey.beerleaguehockey.ca -> /metro-hockey/...
-    // -----------------------------------------------------------------------
-    if (url.pathname.startsWith(`/${subdomain}`)) {
-      // Already on a league route (avoid infinite rewrite)
-      response = NextResponse.next();
-    } else {
-      const newPath = `/${subdomain}${url.pathname}`;
-      url.pathname = newPath;
-      response = NextResponse.rewrite(url);
-      response.headers.set('x-league-slug', subdomain);
-    }
-  } else if (!subdomain && isCustomDomainCandidate(hostname)) {
-    // -----------------------------------------------------------------------
-    // Custom domain route: truenorthhockey.ca -> look up slug in DB
-    // -----------------------------------------------------------------------
-    const slug = await resolveCustomDomain(hostname.split(':')[0]);
-
-    if (slug) {
-      if (url.pathname.startsWith(`/${slug}`)) {
-        // Already rewritten — passthrough
-        response = NextResponse.next();
-      } else {
-        const newPath = `/${slug}${url.pathname}`;
-        url.pathname = newPath;
-        response = NextResponse.rewrite(url);
-        response.headers.set('x-league-slug', slug);
+  if (!commandCenterHome) {
+    if (subdomain && !RESERVED_SUBDOMAINS.includes(subdomain.toLowerCase())) {
+      if (!url.pathname.startsWith(`/${subdomain}`)) {
+        rewriteSlug = subdomain;
       }
-    } else {
-      // Unknown custom domain — passthrough (will 404 naturally)
-      response = NextResponse.next();
+    } else if (!subdomain && isCustomDomainCandidate(hostname)) {
+      const slug = await resolveCustomDomain(hostname.split(':')[0]);
+      if (slug && !url.pathname.startsWith(`/${slug}`)) {
+        rewriteSlug = slug;
+      }
     }
-  } else {
-    response = NextResponse.next();
   }
+
+  if (rewriteSlug) {
+    url.pathname = `/${rewriteSlug}${url.pathname}`;
+  }
+
+  const refreshedCookies: { name: string; value: string; options: CookieOptions }[] = [];
 
   // Refresh the Supabase session on every request so server actions always
   // receive a valid, non-expired auth token.
@@ -112,9 +106,7 @@ export async function middleware(request: NextRequest) {
             cookiesToSet.forEach(({ name, value }) =>
               request.cookies.set(name, value)
             );
-            cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
-            );
+            refreshedCookies.push(...cookiesToSet);
           },
         },
       }
@@ -123,6 +115,31 @@ export async function middleware(request: NextRequest) {
     await supabase.auth.getUser();
   }
 
+  // Only middleware can grant access to the production page. Build the header
+  // override after auth refresh so it includes the current request cookies.
+  let override: { request: { headers: Headers } } | undefined;
+  if (commandCenterHome || request.headers.has(COMMAND_CENTER_HOME_HEADER)) {
+    const headers = new Headers(request.headers);
+    headers.delete(COMMAND_CENTER_HOME_HEADER);
+    if (commandCenterHome) headers.set(COMMAND_CENTER_HOME_HEADER, '1');
+    override = { request: { headers } };
+  }
+
+  let destination: URL | typeof url | undefined;
+  if (commandCenterHome) {
+    // NextURL retains the original trailing slash when its pathname is changed.
+    destination = new URL(url.href);
+    destination.pathname = COMMAND_CENTER_PATH;
+  } else if (rewriteSlug) {
+    destination = url;
+  }
+  const response = destination
+    ? NextResponse.rewrite(destination, override)
+    : NextResponse.next(override);
+  if (rewriteSlug) response.headers.set('x-league-slug', rewriteSlug);
+  for (const { name, value, options } of refreshedCookies) {
+    response.cookies.set(name, value, options);
+  }
   return response;
 }
 
