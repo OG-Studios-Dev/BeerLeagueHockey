@@ -1,0 +1,12 @@
+export type Club = {id: string; name: string; logo: string | null; color: string | null}
+export type SeasonOption = {id: string; name: string}
+export type Game = {id:string; at:string; venue:string|null; away:Club; home:Club; awayScore:number|null; homeScore:number|null; status:'scheduled'|'live'|'final'|'pending'; type:string}
+export type Standing = {team:Club; rank:number; gp:number; w:number; l:number; t:number; gf:number; ga:number; pts:number}
+export type Player = {id:string; name:string; avatar:string|null; teams:Club[]; skater:boolean; goalie:boolean; gp:number|null; g:number|null; a:number|null; pts:number|null; ggp:number|null; ga:number|null; gaa:number|null}
+export type Story = {id:string; url:string; title:string; excerpt:string|null; image:string|null; published:string}
+export type Photo = {id:string; url:string; alt:string}
+export type Star = {id:string; name:string; team:string; g:number; a:number; pts:number; artwork:string|null; goalie:boolean}
+export type Week = {label:string; day:string; articleId:string|null; url:string|null; stars:Star[]}
+export type Board = {season:SeasonOption; seasons:SeasonOption[]; zone:string; games:Game[]; standings:Standing[]; players:Player[]; stories:Story[]; photos:Photo[]; weeks:Week[]; unavailable:string[]}
+export type View = 'stats'|'standings'|'schedule'|'upcoming'|'stars'|'news'|'photos'
+export type PanelProps = {data:Board; view:View; index:number}
