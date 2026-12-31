@@ -17,9 +17,14 @@ function Medal({place, number = false}: {place:number; number?:boolean}) {
   </svg>
 }
 
-function MediaImage({src, alt = '', className, lazy}: {src:string; alt?:string; className?:string; lazy?:boolean}) {
+export function MediaImage({src, alt = '', className, lazy, fallback = null}: {
+  src:string; alt?:string; className?:string; lazy?:boolean; fallback?:React.ReactNode
+}) {
+  const [unavailable, setUnavailable] = useState<string | null>(null)
+  if (src === unavailable) return <>{fallback}</>
   // eslint-disable-next-line @next/next/no-img-element -- Render approved public media at its original URL.
-  return <img src={src} alt={alt} className={className} loading={lazy ? 'lazy' : undefined}/>
+  return <img src={src} alt={alt} className={className} loading={lazy ? 'lazy' : undefined}
+    decoding="async" draggable={false} onError={() => setUnavailable(src)}/>
 }
 
 function dateLabel(date: string, timeZone: string) {
@@ -193,7 +198,7 @@ function Photos({data, index}: {data:Board; index:number}) {
         const end = start && Array.from(event.changedTouches).find(point => point.identifier === start.id)
         if (end && start) step(swipeStep(end.clientX-start.x,end.clientY-start.y))
       }}>
-      {src ? <MediaImage src={src} alt={photo.alt || `League photo ${selected+1}`}/>
+      {src ? <MediaImage src={src} alt={photo.alt || `League photo ${selected+1}`} fallback="Photo unavailable."/>
         : <p className="cc-media-note">Photo unavailable.</p>}
       {count > 1 && <>
         <button type="button" className="cc-photo-prev" aria-label="Previous photo" onClick={() => step(-1)}>‹</button>
@@ -206,7 +211,7 @@ function Photos({data, index}: {data:Board; index:number}) {
         const image = imageLink(item.url)
         return <button type="button" key={item.id} aria-label={`Show photo ${position+1}`}
           aria-pressed={item.id === photo.id} onClick={() => setSelected(position)}>
-          {image ? <MediaImage src={image} lazy/> : position+1}
+          {image ? <MediaImage src={image} lazy fallback={position+1}/> : position+1}
         </button>
       })}
     </div>}

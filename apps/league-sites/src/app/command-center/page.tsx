@@ -1,9 +1,11 @@
+import React from 'react';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { getLeagueBySlug, getSeasons, hasPlatformSubscription } from '@/lib/data';
 import { resolveLeagueTimezone } from '@/lib/league-timezone';
 import { PLAYER_ARTWORK_LEAGUE_ID } from './artwork';
 import { loadCore } from './core';
+import { loadMobileRecap } from './mobile-recap';
 import { loadWeeks } from './stars';
 import { commandCenterMetadata, canAccessCommandCenter, resolveScope, SLUG } from './scope';
 import { Dashboard } from './Dashboard';
@@ -11,6 +13,7 @@ import type { Week } from './types';
 import './dashboard.css';
 import './panels.css';
 import './media.css';
+import './mobile.css';
 
 export const dynamic = 'force-dynamic';
 export const metadata = commandCenterMetadata(process.env.VERCEL_ENV);
@@ -27,7 +30,9 @@ export default async function CommandCenter({ searchParams }: Props) {
   const subscribed = await hasPlatformSubscription(league.id);
   if (!subscribed) notFound();
   const catalog = await getSeasons(league.id, { strict: true });
-  const scope = resolveScope(league.slug, league.id, subscribed, catalog, (await searchParams).season);
+  const requested = (await searchParams).season;
+  const operational = resolveScope(league.slug, league.id, subscribed, catalog);
+  const scope = requested === undefined ? operational : resolveScope(league.slug, league.id, subscribed, catalog, requested);
   if (!scope) notFound();
   const { season, seasons } = scope;
   const zone = resolveLeagueTimezone(league.timezone);
@@ -39,6 +44,7 @@ export default async function CommandCenter({ searchParams }: Props) {
     // Never infer weekly winners from points or render incomplete leaderboards.
     data.unavailable.push('stars');
   }
+  const recap = season.id === operational?.season.id ? await loadMobileRecap(league, scope, catalog, zone, data) : undefined;
   return <Dashboard key={season.id} data={{ ...data, weeks, zone, seasons,
-    season: { id: season.id, name: season.name } }} />;
+    season: { id: season.id, name: season.name } }} recap={recap} />;
 }
