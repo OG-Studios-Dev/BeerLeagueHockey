@@ -75,6 +75,14 @@ const board: Board = {
   players: [skater], stories: [], photos: [], weeks: [], unavailable: [],
 }
 
+test.each([
+  [0, 'Points', 'descending'], [1, 'Goals', 'descending'], [2, 'Assists', 'descending'],
+  [3, 'Goals-against average', 'ascending'], [99, 'Points', 'descending'],
+] as const)('expanding leaderboard %i starts with %s selected', (index, title, direction) => {
+  const html = renderToStaticMarkup(React.createElement(SportsPanels, { data: board, view: 'stats', index }))
+  expect(html).toContain(`aria-sort="${direction}"><button type="button" class="sp-sort" aria-label="${title}"`)
+})
+
 function render(view: View, data = board) {
   return renderToStaticMarkup(React.createElement(SportsPanels, {data, view, index: 0}))
 }

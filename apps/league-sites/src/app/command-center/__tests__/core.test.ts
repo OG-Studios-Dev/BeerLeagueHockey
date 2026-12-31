@@ -222,6 +222,16 @@ test('marks photos unavailable when the season query fails, without falling back
   expect(queries.filter(query => query.table === 'gallery_photos')).toHaveLength(1);
 });
 
+test('can load the recap sources without issuing any photo queries', async () => {
+  rows.gallery_photos = { data: null, count: null, error: new Error('read failed') };
+
+  await expect(loadCore(league, season, zone, true)).resolves.toMatchObject({
+    games: [{ id: 'final' }, { id: 'game' }], standings: [{ pts: 2 }], players: [{ id: 'player' }],
+    stories: [{ id: 'story' }], photos: [], unavailable: [],
+  });
+  expect(queries.some(query => query.table === 'gallery_photos')).toBe(false);
+});
+
 test.each(['../other', 'weekly-wrap?preview=true', 'weekly-wrap%2Fother'])('rejects an unsafe article slug: %s', async slug => {
   rows.articles = result([{ ...story, slug }]);
   await expect(load()).resolves.toMatchObject({ stories: [], unavailable: ['stories'] });

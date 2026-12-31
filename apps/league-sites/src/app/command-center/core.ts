@@ -295,13 +295,13 @@ async function readPhotos(league: League, season: Season, now: string): Promise<
   return seasonPhotos.length ? seasonPhotos : readPhotoPage(client, league.id, now);
 }
 
-export async function loadCore(league: League, season: Season, zone: string): Promise<Core> {
+export async function loadCore(league: League, season: Season, zone: string, skipPhotos = false): Promise<Core> {
   assert(isHockeyLife(league) && season.league_id === league.id && season.id && zone === 'America/Toronto');
   const now = new Date().toISOString();
   const teams = readTeams(league.id);
   const [games, standings, players, stories, photos] = await Promise.allSettled([
     readGames(league, season), readStandings(league, season, teams), readPlayers(league, season, teams),
-    readStories(league, season, now), readPhotos(league, season, now),
+    readStories(league, season, now), skipPhotos ? Promise.resolve<Photo[]>([]) : readPhotos(league, season, now),
   ]);
   const unavailable: Core['unavailable'] = [];
   if (games.status === 'rejected') unavailable.push('games');

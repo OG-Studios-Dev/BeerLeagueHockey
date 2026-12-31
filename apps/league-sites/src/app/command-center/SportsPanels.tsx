@@ -71,9 +71,12 @@ function PointsRace({player, max}: {player: Player; max: number}) {
   </span>
 }
 
-function PlayerStats({data}: {data: Board}) {
-  const [role, setRole] = useState<PlayerRole>('skater')
-  const [sort, setSort] = useState<{key: PlayerMetric; direction: 1 | -1}>({key: 'pts', direction: -1})
+function PlayerStats({data, index}: {data: Board; index: number}) {
+  const initial = (['pts', 'g', 'a', 'gaa'] as const)[index] ?? 'pts'
+  const [role, setRole] = useState<PlayerRole>(initial === 'gaa' ? 'goalie' : 'skater')
+  const [sort, setSort] = useState<{key: PlayerMetric; direction: 1 | -1}>({
+    key: initial, direction: initial === 'gaa' ? 1 : -1,
+  })
   const [query, setQuery] = useState('')
   const [team, setTeam] = useState('')
   const search = useRef<HTMLInputElement>(null)
@@ -283,8 +286,8 @@ function Schedule({data, initial}: {data: Board; initial: ScheduleView}) {
   </div>
 }
 
-export function SportsPanels({data, view}: PanelProps) {
-  if (view === 'stats') return <PlayerStats key={data.season.id} data={data} />
+export function SportsPanels({data, view, index}: PanelProps) {
+  if (view === 'stats') return <PlayerStats key={data.season.id} data={data} index={index} />
   if (view === 'standings') return <Standings key={data.season.id} data={data} />
   if (view === 'schedule' || view === 'upcoming') {
     return <Schedule key={`${data.season.id}:${view}`} data={data} initial={view === 'upcoming' ? 'upcoming' : 'results'} />

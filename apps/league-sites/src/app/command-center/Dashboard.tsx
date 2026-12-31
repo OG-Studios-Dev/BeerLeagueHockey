@@ -1,11 +1,42 @@
 'use client'
 
 /* eslint-disable @next/next/no-img-element -- Public league images and local dashboard artwork are rendered without an optimizer. */
-import React, { useId, useLayoutEffect, useRef, useState } from 'react'
+import React, { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Board, Club, Star, View } from './types'
 import { initialWeek, latestFinals, nextGame, rankLeaders } from './dashboard-model'
 import { MediaPanels } from './MediaPanels'
 import { SportsPanels } from './SportsPanels'
+import { MobileDashboard } from './MobileDashboard'
+
+const mobileQuery = '(max-width: 767px), (orientation: landscape) and (max-height: 510px) and (max-width: 960px)'
+
+function mobileMedia() {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(mobileQuery) : undefined
+}
+
+function subscribeMobile(onChange: () => void) {
+  const media = mobileMedia()
+  if (media?.addEventListener) {
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }
+  if (media?.addListener) {
+    media.addListener(onChange)
+    return () => media.removeListener(onChange)
+  }
+  if (typeof window === 'undefined') return () => {}
+  window.addEventListener('resize', onChange)
+  return () => window.removeEventListener('resize', onChange)
+}
+
+const getMobile = () => mobileMedia()?.matches ?? false
+const getServerMobile = () => false
+
+export function Dashboard({ data, recap }: { data: Board; recap?: Board }) {
+  const mobile = useSyncExternalStore(subscribeMobile, getMobile, getServerMobile)
+  return mobile ? <MobileDashboard data={data} recap={recap} /> : <DesktopDashboard data={data} />
+}
 
 const art = '/command-center/'
 const titles: Record<View, string> = {
@@ -261,7 +292,7 @@ function Digest({ data, open, index, setIndex }: { data: Board; open: Open } & S
   </section>
 }
 
-export function Dashboard({ data }: { data: Board }) {
+function DesktopDashboard({ data }: { data: Board }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
